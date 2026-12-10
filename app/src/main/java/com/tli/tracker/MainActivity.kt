@@ -20,6 +20,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var resultText: TextView
     private lateinit var searchBox: EditText
     private lateinit var pathBox: EditText
+    private lateinit var urlBox: EditText
+    private lateinit var statusText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,19 +35,32 @@ class MainActivity : AppCompatActivity() {
             setPadding(36, 36, 36, 36)
         }
 
-        val statusText = TextView(this).apply { text = "Đang đồng bộ bảng giá..." }
+        statusText = TextView(this).apply { text = "Đang đồng bộ bảng giá từ PC..." }
 
+        // 1. Cấu hình đường dẫn UE_game.log
         val pathLabel = TextView(this).apply {
-            text = "Đường dẫn UE_game.log (Tự tìm hoặc sửa tay):"
-            setPadding(0, 16, 0, 4)
+            text = "Đường dẫn UE_game.log:"
+            setPadding(0, 12, 0, 4)
         }
         pathBox = EditText(this).apply {
             setText(currentPath)
-            textSize = 12f
+            textSize = 11f
         }
-        val btnSavePath = Button(this).apply { text = "Lưu đường dẫn" }
+        val btnSavePath = Button(this).apply { text = "Lưu đường dẫn log" }
 
-        val btnToggle = Button(this).apply { text = "Bắt đầu theo dõi Map" }
+        // 2. Cấu hình Link chia sẻ giá từ PC
+        val urlLabel = TextView(this).apply {
+            text = "Link JSON bảng giá chia sẻ từ PC:"
+            setPadding(0, 12, 0, 4)
+        }
+        urlBox = EditText(this).apply {
+            setText(PriceRepository.getSavedPriceUrl())
+            textSize = 11f
+        }
+        val btnSyncUrl = Button(this).apply { text = "Lưu link & Đồng bộ giá PC ngay" }
+
+        // 3. Nút chạy bảng nổi & Tìm kiếm vật phẩm
+        val btnToggle = Button(this).apply { text = "Bắt đầu theo dõi (Hiện bảng nổi)" }
         searchBox = EditText(this).apply { hint = "Tìm tên vật phẩm hoặc ID (VD: 100300, 394006)..." }
         val scrollView = ScrollView(this)
         resultText = TextView(this).apply { setPadding(0, 16, 0, 16) }
@@ -55,12 +70,18 @@ class MainActivity : AppCompatActivity() {
         layout.addView(pathLabel)
         layout.addView(pathBox)
         layout.addView(btnSavePath)
+        layout.addView(urlLabel)
+        layout.addView(urlBox)
+        layout.addView(btnSyncUrl)
         layout.addView(btnToggle)
         layout.addView(searchBox)
         layout.addView(scrollView)
         setContentView(layout)
 
         checkStoragePermission()
+
+        // Tự động đồng bộ giá khi vừa mở ứng dụng
+        runAutoSync()
 
         btnSavePath.setOnClickListener {
             val newPath = pathBox.text.toString().trim()
@@ -70,37 +91,49 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        lifecycleScope.launch {
-            val ok = PriceRepository.syncFromCommunity()
-            statusText.text = if (ok) {
-                "Sẵn sàng (${PriceRepository.nameMap.size} vật phẩm). Tự cập nhật giá chợ."
-            } else {
-                "Chế độ Offline (Dùng bảng giá đã lưu trên máy)."
-            }
-            refreshSearchList()
+        btnSyncUrl.setOnClickListener {
+            PriceRepository.savePriceUrl(urlBox.text.toString())
+            runAutoSync()
         }
 
-        searchBox.addTextChangedListener {
-            refreshSearchList()
-        }
+        searchBox.addTextChangedListener { refreshSearchList() }
 
         btnToggle.setOnClickListener {
             if (!isRunning) {
+                if (!Settings.canDrawOverlays(this)) {
+                    Toast.makeText(this, "Vui lòng cấp quyền Xuất hiện trên cùng!", Toast.LENGTH_LONG).show()
+                    val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                    startActivity(intent)
+                    return@setOnClickListener
+                }
                 if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
                     Shizuku.requestPermission(1001)
                     return@setOnClickListener
                 }
                 startForegroundService(Intent(this, FarmMonitorService::class.java))
                 isRunning = true
-                btnToggle.text = "Dừng & Xuất nốt Map hiện tại"
-                Toast.makeText(this, "Đang chạy! Kết quả lưu tại Download/TLI_Farm_Log.txt", Toast.LENGTH_LONG).show()
+                btnToggle.text = "Dừng & Đóng bảng nổi"
+                Toast.makeText(this, "Đã bật bảng nổi 4 map gần nhất!", Toast.LENGTH_SHORT).show()
             } else {
                 stopService(Intent(this, FarmMonitorService::class.java))
                 isRunning = false
-                btnToggle.text = "Bắt đầu theo dõi Map"
+                btnToggle.text = "Bắt đầu theo dõi (Hiện bảng nổi)"
                 refreshSearchList()
                 Toast.makeText(this, "Đã dừng và lưu file TLI_Farm_Log.txt!", Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    private fun runAutoSync() {
+        statusText.text = "Đang tải bảng giá từ nguồn chia sẻ PC..."
+        lifecycleScope.launch {
+            val (ok, count) = PriceRepository.syncFromPCShare()
+            statusText.text = if (ok) {
+                "Đã tự động cập nhật $count vật phẩm từ PC!"
+            } else {
+                "Không tải được từ link PC (Đang dùng dữ liệu trên máy)."
+            }
+            refreshSearchList()
         }
     }
 
