@@ -5,7 +5,17 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
-class MapTrackerAndExporter {
+data class MapSummary(
+    val mapNumber: Int,
+    val costFe: Double,
+    val rawFe: Int,
+    val itemsNetFe: Double,
+    val netProfitFe: Double,
+    val durationSec: Long,
+    val isFinished: Boolean
+)
+
+class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     companion object {
         const val FE_BASE_ID = "100300"
         const val TAX_MULTIPLIER = 0.875
@@ -54,7 +64,35 @@ class MapTrackerAndExporter {
     private var rawFeDropped = 0
     private val lootedItems = mutableMapOf<String, Int>()
 
+    // Lưu tối đa 3 map đã hoàn thành gần nhất (+ 1 map đang đi = 4 map)
+    private val completedMapsHistory = ArrayDeque<MapSummary>()
+
+    fun getOverlayDisplayText(): String {
+        val listToShow = mutableListOf<MapSummary>()
+        listToShow.addAll(completedMapsHistory)
+
+        // Thêm map hiện tại đang đi nếu có dữ liệu hoặc chưa đủ 4 map
+        val liveSummary = buildCurrentSummary(isFinished = false)
+        if (hasCurrentData() || listToShow.isEmpty()) {
+            if (listToShow.size >= 4) listToShow.removeAt(0)
+            listToShow.add(liveSummary)
+        }
+
+        val sb = StringBuilder()
+        listToShow.takeLast(4).forEachIndexed { idx, m ->
+            if (idx > 0) sb.appendLine("--------------------")
+            val status = if (m.isFinished) "Xong ${m.durationSec}s" else "Đang đi..."
+            sb.appendLine("Map #${m.mapNumber} ($status)")
+            sb.appendLine("Chi: -${fmt(m.costFe)} | FE: +${m.rawFe} | Đồ: +${fmt(m.itemsNetFe)}")
+            val sign = if (m.netProfitFe >= 0) "+" else ""
+            sb.append("=> Lãi: $sign${fmt(m.netProfitFe)} FE")
+            if (idx < listToShow.takeLast(4).size - 1) sb.appendLine()
+        }
+        return sb.toString()
+    }
+
     fun processLogChunk(chunk: String) {
+        var changed = false
         chunk.lineSequence().forEach { line ->
             if (line.contains("LogRenderer")) return@forEach
 
@@ -78,6 +116,7 @@ class MapTrackerAndExporter {
             if (socketEndRegex.containsMatchIn(line)) {
                 if (currentSocketMode == "RECV" && currentSynId.isNotEmpty()) {
                     finalizeMarketPrice(currentSynId)
+                    changed = true
                 }
                 currentSocketMode = ""
                 currentSynId = ""
@@ -92,21 +131,13 @@ class MapTrackerAndExporter {
                     val refMatch = referIdRegex.find(line)
                     if (refMatch != null) {
                         val baseId = refMatch.groupValues[1]
-                        if (baseId != "0") {
-                            pendingSearchSynIds[currentSynId] = baseId
-                        }
+                        if (baseId != "0") pendingSearchSynIds[currentSynId] = baseId
                         isKey4Filter = false
                     }
                 }
             } else if (currentSocketMode == "RECV" && currentSynId.isNotEmpty()) {
-                val pMatch = unitPriceEntryRegex.find(line)
-                if (pMatch != null) {
-                    pMatch.groupValues[1].toDoubleOrNull()?.let { recvPriceList.add(it) }
-                }
-                val cMatch = countEntryRegex.find(line)
-                if (cMatch != null) {
-                    cMatch.groupValues[1].toIntOrNull()?.let { recvCountList.add(it) }
-                }
+                unitPriceEntryRegex.find(line)?.groupValues?.get(1)?.toDoubleOrNull()?.let { recvPriceList.add(it) }
+                countEntryRegex.find(line)?.groupValues?.get(1)?.toIntOrNull()?.let { recvCountList.add(it) }
             }
 
             if (protoStartRegex.containsMatchIn(line)) {
@@ -119,10 +150,11 @@ class MapTrackerAndExporter {
             }
 
             if (portalSceneRegex.containsMatchIn(line)) {
-                if (rawFeDropped > 0 || lootedItems.isNotEmpty() || mapCostItems.isNotEmpty()) {
+                if (hasCurrentData()) {
                     exportMapToTxt()
                     currentMapCount++
                     resetCurrentMapData()
+                    changed = true
                 }
             }
 
@@ -136,25 +168,18 @@ class MapTrackerAndExporter {
                 val slotKey = "${pageId}_${slotId}"
                 val isAddEvent = line.contains("ItemChange@ Add")
                 val oldNum = slotState[slotKey]
-
                 slotState[slotKey] = newBagNum
 
                 if (pageId == "102" && !isIgnoredProto) {
-                    if (oldNum == null && !isAddEvent) {
-                        return@forEach
-                    }
-                    val baseline = oldNum ?: 0
-                    val delta = newBagNum - baseline
-
+                    if (oldNum == null && !isAddEvent) return@forEach
+                    val delta = newBagNum - (oldNum ?: 0)
                     if (delta > 0) {
-                        if (baseId == FE_BASE_ID) {
-                            rawFeDropped += delta
-                        } else {
-                            lootedItems[baseId] = (lootedItems[baseId] ?: 0) + delta
-                        }
+                        if (baseId == FE_BASE_ID) rawFeDropped += delta
+                        else lootedItems[baseId] = (lootedItems[baseId] ?: 0) + delta
+                        changed = true
                     } else if (delta < 0) {
-                        val spent = -delta
-                        mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + spent
+                        mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + (-delta)
+                        changed = true
                     }
                 }
             }
@@ -169,11 +194,44 @@ class MapTrackerAndExporter {
 
                 if (pageId == "102" && !isIgnoredProto && oldNum > 0) {
                     mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + oldNum
+                    changed = true
                 }
                 slotState.remove(slotKey)
             }
         }
+
+        if (changed) {
+            onStatsUpdated(getOverlayDisplayText())
+        }
     }
+    private fun hasCurrentData(): Boolean =
+        rawFeDropped > 0 || lootedItems.isNotEmpty() || mapCostItems.isNotEmpty()
+
+    private fun buildCurrentSummary(isFinished: Boolean): MapSummary {
+        var totalCostFe = 0.0
+        mapCostItems.forEach { (id, count) ->
+            totalCostFe += PriceRepository.getPrice(id) * count
+        }
+
+        var totalItemsNetFe = 0.0
+        lootedItems.forEach { (id, count) ->
+            totalItemsNetFe += PriceRepository.getPrice(id) * count * TAX_MULTIPLIER
+        }
+
+        val durationSec = (System.currentTimeMillis() - mapStartTime) / 1000
+        val netProfit = rawFeDropped + totalItemsNetFe - totalCostFe
+
+        return MapSummary(
+            mapNumber = currentMapCount,
+            costFe = totalCostFe,
+            rawFe = rawFeDropped,
+            itemsNetFe = totalItemsNetFe,
+            netProfitFe = netProfit,
+            durationSec = durationSec,
+            isFinished = isFinished
+        )
+    }
+
     private fun finalizeMarketPrice(synId: String) {
         val targetBaseId = pendingSearchSynIds.remove(synId) ?: return
         if (recvPriceList.isEmpty()) return
@@ -203,51 +261,41 @@ class MapTrackerAndExporter {
     }
 
     fun exportMapToTxt() {
-        if (rawFeDropped == 0 && lootedItems.isEmpty() && mapCostItems.isEmpty()) return
+        if (!hasCurrentData()) return
 
-        val durationSec = (System.currentTimeMillis() - mapStartTime) / 1000
+        val summary = buildCurrentSummary(isFinished = true)
+        if (completedMapsHistory.size >= 3) {
+            completedMapsHistory.removeFirst()
+        }
+        completedMapsHistory.addLast(summary)
+
         val timeStamp = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(Date())
-
-        var totalCostFe = 0.0
-        val costDetails = StringBuilder()
-        mapCostItems.forEach { (id, count) ->
-            val name = PriceRepository.nameMap[id] ?: "Vật phẩm #$id"
-            val cost = PriceRepository.getPrice(id) * count
-            totalCostFe += cost
-            costDetails.appendLine("  - $name (ID: $id) x$count : -${fmt(cost)} FE")
-        }
-
-        var totalItemsNetFe = 0.0
-        val itemDetails = StringBuilder()
-        lootedItems.forEach { (id, count) ->
-            val name = PriceRepository.nameMap[id] ?: "Vật phẩm #$id"
-            val rawVal = PriceRepository.getPrice(id) * count
-            val netVal = rawVal * TAX_MULTIPLIER
-            totalItemsNetFe += netVal
-            itemDetails.appendLine("  + $name (ID: $id) x$count : ${fmt(netVal)} FE (Sau thuế)")
-        }
-
-        val netProfitFe = rawFeDropped + totalItemsNetFe - totalCostFe
-
         val sb = StringBuilder()
         sb.appendLine("==================================================")
-        sb.appendLine("MAP #$currentMapCount | Lúc: $timeStamp | Thời gian: ${durationSec}s")
+        sb.appendLine("MAP #${summary.mapNumber} | Lúc: $timeStamp | Thời gian: ${summary.durationSec}s")
         sb.appendLine("--------------------------------------------------")
-        sb.appendLine("1. CHI PHÍ BẢN ĐỒ (Khoản âm): -${fmt(totalCostFe)} FE")
-        if (costDetails.isNotEmpty()) sb.append(costDetails)
+        sb.appendLine("1. CHI PHÍ BẢN ĐỒ (Khoản âm): -${fmt(summary.costFe)} FE")
+        mapCostItems.forEach { (id, count) ->
+            val name = PriceRepository.nameMap[id] ?: "Vật phẩm #$id"
+            sb.appendLine("  - $name (ID: $id) x$count : -${fmt(PriceRepository.getPrice(id) * count)} FE")
+        }
 
-        sb.appendLine("2. TỔNG FE NHẶT TRỰC TIẾP: +${fmt(rawFeDropped.toDouble())} FE")
-
-        sb.appendLine("3. TỔNG GIÁ TRỊ VẬT PHẨM THU ĐƯỢC (Trừ 12.5% thuế): +${fmt(totalItemsNetFe)} FE")
-        if (itemDetails.isNotEmpty()) sb.append(itemDetails)
+        sb.appendLine("2. TỔNG FE NHẶT TRỰC TIẾP: +${fmt(summary.rawFe.toDouble())} FE")
+        sb.appendLine("3. TỔNG GIÁ TRỊ VẬT PHẨM THU ĐƯỢC (Trừ 12.5% thuế): +${fmt(summary.itemsNetFe)} FE")
+        lootedItems.forEach { (id, count) ->
+            val name = PriceRepository.nameMap[id] ?: "Vật phẩm #$id"
+            val netVal = PriceRepository.getPrice(id) * count * TAX_MULTIPLIER
+            sb.appendLine("  + $name (ID: $id) x$count : ${fmt(netVal)} FE (Sau thuế)")
+        }
 
         sb.appendLine("--------------------------------------------------")
-        sb.appendLine("=> LỢI NHUẬN RÒNG MAP #$currentMapCount: ${fmt(netProfitFe)} FE")
+        sb.appendLine("=> LỢI NHUẬN RÒNG MAP #${summary.mapNumber}: ${fmt(summary.netProfitFe)} FE")
         sb.appendLine("==================================================\n")
 
         val downloadDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         val outFile = File(downloadDir, "TLI_Farm_Log.txt")
         outFile.appendText(sb.toString(), Charsets.UTF_8)
+        onStatsUpdated(getOverlayDisplayText())
     }
 
     private fun fmt(value: Double): String = String.format(Locale.US, "%.2f", value)
