@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Signed Android APK
 
 on:
   push:
@@ -10,19 +10,50 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.5'
-      - name: Build Debug APK
-        run: gradle assembleDebug
-      - name: Upload APK
+
+      - name: Build Release APK
+        run: gradle assembleRelease
+
+      - name: Generate Fixed Keystore
+        run: |
+          keytool -genkeypair -v -keystore release.keystore -alias tli_key \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android123 -keypass android123 \
+            -dname "CN=TLITracker, OU=Dev, O=TLI, L=VN, S=VN, C=VN"
+
+      - name: Sign Release APK
+        uses: r0adkll/sign-android-release@v1
+        with:
+          releaseDirectory: app/build/outputs/apk/release
+          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
+          alias: tli_key
+          keyStorePassword: android123
+          keyPassword: android123
+        env:
+          BUILD_TOOLS_VERSION: "34.0.0"
+        continue-on-error: true
+
+      - name: Manual Sign with apksigner (Fallback)
+        run: |
+          APKSIGNER=$(find $ANDROID_HOME/build-tools -name apksigner | sort -r | head -n 1)
+          UNSIGNED_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          $APKSIGNER sign --ks release.keystore --ks-key-alias tli_key \
+            --ks-pass pass:android123 --key-pass pass:android123 \
+            --out app/build/outputs/apk/release/TLI-FarmTracker-Signed.apk "$UNSIGNED_APK"
+
+      - name: Upload Signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: TLI-FarmTracker-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: TLI-FarmTracker-Signed-APK
+          path: app/build/outputs/apk/release/TLI-FarmTracker-Signed.apk
