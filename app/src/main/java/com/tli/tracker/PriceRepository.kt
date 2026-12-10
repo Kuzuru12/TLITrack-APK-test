@@ -18,10 +18,6 @@ object PriceRepository {
     private const val KEY_PRICE_URL = "pc_price_url"
     private const val KEY_NAME_URL = "pc_name_url"
 
-    // Đường dẫn mặc định (tách chuỗi để không bị lỗi định dạng khi copy)
-    val DEFAULT_PRICE_URL = "https://etor-zero." + "981001.xyz/etor-api/api/prices-snapshot/14"
-    val FALLBACK_PRICE_URL = "https://etor-beta." + "710421059.xyz/etor-api/api/prices-snapshot/14"
-
         // Đường dẫn mặc định (tách chuỗi để không bị lỗi định dạng khi copy)
     val DEFAULT_PRICE_URL = "https://githubusercontent.com" + "julien-szy/tli-companion/main/data/prices.json"
     val FALLBACK_PRICE_URL = "https://etor-zero." + "981001.xyz/etor-api/api/prices-snapshot/14"
@@ -36,7 +32,6 @@ object PriceRepository {
     private var localNameFile: File? = null
     private var appContext: Context? = null
     private val gson = Gson()
-
 
     fun init(context: Context) {
         appContext = context.applicationContext
