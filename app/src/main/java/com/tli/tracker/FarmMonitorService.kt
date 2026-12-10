@@ -89,97 +89,7 @@ class FarmMonitorService : Service() {
             e.printStackTrace()
         }
     }
-
-    private var isTouchLocked = false
-    private var overlayParams: WindowManager.LayoutParams? = null
-    private var lockButtonView: TextView? = null
-
-    private fun setupFloatingOverlay() {
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-
-        val bg = GradientDrawable().apply {
-            setColor(Color.parseColor("#B3121212")) // Nền tối bán trong suốt (70%) nhìn xuyên được map
-            cornerRadius = 14f
-            setStroke(1, Color.parseColor("#FFB300"))
-        }
-
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = bg
-            setPadding(14, 10, 14, 10)
-        }
-
-        // Thanh tiêu đề nằm ngang gồm Tên + Nút Khóa + Nút Thu gọn
-        val headerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val titleText = TextView(this).apply {
-            text = "TLI Farm "
-            setTextColor(Color.parseColor("#FFD54F"))
-            textSize = 11f
-            setTypeface(null, Typeface.BOLD)
-        }
-
-        val lockBtn = TextView(this).apply {
-            text = "[🔒 Khóa]"
-            setTextColor(Color.parseColor("#81C784"))
-            textSize = 10f
-            setPadding(8, 2, 8, 2)
-            setOnClickListener {
-                setOverlayTouchLock(true)
-            }
-        }
-        lockButtonView = lockBtn
-
-        val toggleBtn = TextView(this).apply {
-            text = "[Thu gọn]"
-            setTextColor(Color.parseColor("#4FC3F7"))
-            textSize = 10f
-            setPadding(8, 2, 4, 2)
-        }
-
-        val bodyText = TextView(this).apply {
-            text = tracker.getOverlayDisplayText()
-            setTextColor(Color.WHITE)
-            textSize = 10f // Cỡ chữ nhỏ gọn hơn để không che màn hình
-            setPadding(0, 6, 0, 0)
-            maxLines = 12  // Giới hạn tối đa 12 dòng để không tràn màn hình
-        }
-        contentTextView = bodyText
-
-        toggleBtn.setOnClickListener {
-            isCollapsed = !isCollapsed
-            bodyText.visibility = if (isCollapsed) View.GONE else View.VISIBLE
-            toggleBtn.text = if (isCollapsed) "[Mở rộng]" else "[Thu gọn]"
-        }
-
-        headerRow.addView(titleText)
-        headerRow.addView(lockBtn)
-        headerRow.addView(toggleBtn)
-
-        container.addView(headerRow)
-        container.addView(bodyText)
-        overlayView = container
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = 20
-            y = 80
-        }
-        overlayParams = params
-
-        // Chỉ cho phép kéo thả khi chạm vào thanh tiêu đề (tránh chạm nhầm vào bảng số liệu)
-        headerRow.setOnTouchListener(object : View.OnTouchListener {
-            private var initX = 0
-            private var initY = 0
+    
     private var isTouchLocked = false
     private var overlayParams: WindowManager.LayoutParams? = null
     private var lockView: TextView? = null
@@ -344,25 +254,6 @@ class FarmMonitorService : Service() {
             overlayView?.alpha = 1.0f
             lockView?.text = "🔓 Khóa chạm"
             lockView?.setTextColor(Color.parseColor("#81C784"))
-        }
-        try {
-            windowManager?.updateViewLayout(overlayView, params)
-        } catch (_: Exception) {}
-    }
-    private fun setOverlayTouchLock(lock: Boolean) {
-        isTouchLocked = lock
-        val params = overlayParams ?: return
-        if (lock) {
-            // Thêm cờ FLAG_NOT_TOUCHABLE để mọi cú chạm xuyên thẳng xuống game
-            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            overlayView?.alpha = 0.65f
-            lockButtonView?.text = "[Đã khóa - Kéo thanh TB để mở]"
-            lockButtonView?.setTextColor(Color.parseColor("#FF8A65"))
-        } else {
-            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-            overlayView?.alpha = 1.0f
-            lockButtonView?.text = "[🔒 Khóa]"
-            lockButtonView?.setTextColor(Color.parseColor("#81C784"))
         }
         try {
             windowManager?.updateViewLayout(overlayView, params)
