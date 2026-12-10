@@ -200,7 +200,7 @@ class FarmMonitorService : Service() {
             savedPath
         }
     }
-
+    }
     private fun startPollingLog() {
         serviceScope.launch {
             val activeLogPath = resolveLogPath()
