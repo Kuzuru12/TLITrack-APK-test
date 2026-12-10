@@ -179,7 +179,6 @@ class FarmMonitorService : Service() {
         windowManager?.addView(overlayView, params)
     }
 
-    private fun resolveLogPath(): String {
         private fun resolveLogPath(): String {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedPath = prefs.getString(KEY_LOG_PATH, DEFAULT_LOG_PATH) ?: DEFAULT_LOG_PATH
@@ -199,7 +198,6 @@ class FarmMonitorService : Service() {
             e.printStackTrace()
             savedPath
         }
-    }
     }
     private fun startPollingLog() {
         serviceScope.launch {
