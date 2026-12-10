@@ -51,6 +51,8 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private var currentSynId = ""
     private var isKey4Filter = false
 
+    private val feSlotAmounts = mutableMapOf<String, Int>()
+
     private val recvPriceList = mutableListOf<Double>()
     private val recvCountList = mutableListOf<Int>()
 
@@ -66,23 +68,60 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
 
     // Lưu tối đa 3 map đã hoàn thành gần nhất (+ 1 map đang đi = 4 map)
     private val completedMapsHistory = ArrayDeque<MapSummary>()
+        // --- THÔNG SỐ CHUẨN PHIÊN BẢN PC ---
+    private var sessionTotalProfitFe = 0.0
+    private var sessionTotalMapSec = 0L
+    private var sessionCompletedMaps = 0
 
-    fun getOverlayDisplayText(): String {
+    // Bộ bắt sự kiện đặc biệt / quái kho báu / phụ tố hiếm trong map
+    private val mapSpecialEventRegex = Regex(
+        """(?:Affix|Modifier|LevelEvent|MonsterSpawn|Treasure|Goblin|Wandering|Mechanic)[^\r\n]*""",
+        RegexOption.IGNORE_CASE
+    )
+    private val specialKeywordLabels = listOf(
+        "Treasure" to "💰 Quái Kho Báu",
+        "Goblin" to "💰 Quái Kho Báu",
+        "Wandering" to "👻 Quái Lang Thang",
+        "Divine" to "✨ Sự Kiện Thần Linh",
+        "Tartarus" to "🌀 Sự Kiện Tartarus",
+        "Boss" to "👑 Tăng Rơi Boss"
+    )
+    private val currentMapSpecials = mutableSetOf<String>()
+
+
+        fun getOverlayDisplayText(): String {
+        val sb = StringBuilder()
+
+        // 1. Trạng thái túi đồ & Tốc độ farm FE/h chuẩn PC
+        val bagFeTotal = feSlotAmounts.values.sum()
+        val bagStatus = if (feSlotAmounts.isNotEmpty()) "$bagFeTotal FE" else "Chưa nhận log"
+
+        val liveSummary = buildCurrentSummary(isFinished = false)
+        val totalProfitNow = sessionTotalProfitFe + liveSummary.netProfitFe
+        val totalSecNow = sessionTotalMapSec + liveSummary.durationSec
+        val fePerHour = if (totalSecNow > 5) (totalProfitNow * 3600.0) / totalSecNow else 0.0
+
+        sb.appendLine("Túi: $bagStatus | Tốc độ: ${fmt(fePerHour)} FE/h")
+        sb.appendLine("Phiên (${sessionCompletedMaps} map): ${if (totalProfitNow >= 0) "+" else ""}${fmt(totalProfitNow)} FE")
+
+        // 2. Cảnh báo phụ tố / quái đặc biệt trên map hiện tại
+        if (currentMapSpecials.isNotEmpty()) {
+            sb.appendLine("★ Map: ${currentMapSpecials.joinToString(", ")}")
+        }
+        sb.appendLine("====================")
+
+        // 3. Danh sách 4 map gần nhất
         val listToShow = mutableListOf<MapSummary>()
         listToShow.addAll(completedMapsHistory)
-
-        // Thêm map hiện tại đang đi nếu có dữ liệu hoặc chưa đủ 4 map
-        val liveSummary = buildCurrentSummary(isFinished = false)
         if (hasCurrentData() || listToShow.isEmpty()) {
             if (listToShow.size >= 4) listToShow.removeAt(0)
             listToShow.add(liveSummary)
         }
 
-        val sb = StringBuilder()
         listToShow.takeLast(4).forEachIndexed { idx, m ->
             if (idx > 0) sb.appendLine("--------------------")
-            val status = if (m.isFinished) "Xong ${m.durationSec}s" else "Đang đi..."
-            sb.appendLine("Map #${m.mapNumber} ($status)")
+            val status = if (m.isFinished) "Xong ${m.durationSec}s" else "Đang đi (${m.durationSec}s)"
+            sb.appendLine("Map #${m.mapNumber} [$status]")
             sb.appendLine("Chi: -${fmt(m.costFe)} | FE: +${m.rawFe} | Đồ: +${fmt(m.itemsNetFe)}")
             val sign = if (m.netProfitFe >= 0) "+" else ""
             sb.append("=> Lãi: $sign${fmt(m.netProfitFe)} FE")
@@ -153,11 +192,18 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 if (hasCurrentData()) {
                     exportMapToTxt()
                     currentMapCount++
+                    currentMapSpecials.clear()
                     resetCurrentMapData()
                     changed = true
                 }
             }
-
+            if (mapSpecialEventRegex.containsMatchIn(line)) {
+    for ((kw, label) in specialKeywordLabels) {
+        if (line.contains(kw, ignoreCase = true) && currentMapSpecials.add(label)) {
+            changed = true
+        }
+    }
+}
             val addOrUpdateMatch = itemAddOrUpdateRegex.find(line)
             if (addOrUpdateMatch != null) {
                 val baseId = addOrUpdateMatch.groupValues[1]
@@ -169,6 +215,10 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 val isAddEvent = line.contains("ItemChange@ Add")
                 val oldNum = slotState[slotKey]
                 slotState[slotKey] = newBagNum
+                if (pageId == "102" && baseId == FE_BASE_ID) {
+                feSlotAmounts[slotKey] = newBagNum
+                changed = true
+            }
 
                 if (pageId == "102" && !isIgnoredProto) {
                     if (oldNum == null && !isAddEvent) return@forEach
@@ -197,6 +247,10 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                     changed = true
                 }
                 slotState.remove(slotKey)
+                if (pageId == "102" && baseId == FE_BASE_ID) {
+                feSlotAmounts.remove(slotKey)
+                changed = true
+            }
             }
         }
 
@@ -264,6 +318,9 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         if (!hasCurrentData()) return
 
         val summary = buildCurrentSummary(isFinished = true)
+        sessionTotalProfitFe += summary.netProfitFe
+        sessionTotalMapSec += summary.durationSec
+        sessionCompletedMaps++
         if (completedMapsHistory.size >= 3) {
             completedMapsHistory.removeFirst()
         }
