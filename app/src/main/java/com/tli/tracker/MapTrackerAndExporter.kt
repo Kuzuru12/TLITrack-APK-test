@@ -38,6 +38,9 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private val portalSceneRegex = Regex(
         """FightUIVisibleMgr@SetFightUIVisible = true, VisibleReason = PortalLevelScene"""
     )
+    private var isInCombatMap = false
+// Nhận diện dòng log chuyển về Thành / Sảnh chờ (Hideout / Town)
+    private val hideoutSceneRegex = Regex("""(?:LevelName|MapName|OpenLevel).*?(?:Hideout|Town|MainCity|SafeZone|Hub)""", RegexOption.IGNORE_CASE)
 
     private val searchSendRegex = Regex("""Socket SendMessage STT----XchgSearchPrice----SynId\s*=\s*(\d+)""")
     private val searchRecvRegex = Regex("""Socket RecvMessage STT----XchgSearchPrice----SynId\s*=\s*(\d+)""")
@@ -188,15 +191,24 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 return@forEach
             }
 
-            if (portalSceneRegex.containsMatchIn(line)) {
-                if (hasCurrentData()) {
+            // ---> THAY THẾ KHỐI IF (portalSceneRegex...) CŨ BẰNG ĐOẠN 2 NÀY <---
+            if (hideoutSceneRegex.containsMatchIn(line)) {
+                if (isInCombatMap && hasCurrentData()) {
                     exportMapToTxt()
                     currentMapCount++
-                    currentMapSpecials.clear()
                     resetCurrentMapData()
+                    currentMapSpecials.clear()
+                }
+                isInCombatMap = false
+                changed = true
+            } else if (portalSceneRegex.containsMatchIn(line)) {
+                if (!isInCombatMap) {
+                    mapStartTime = System.currentTimeMillis()
+                    isInCombatMap = true
                     changed = true
                 }
             }
+            // ---> HẾT ĐOẠN 2 <---
             if (mapSpecialEventRegex.containsMatchIn(line)) {
     for ((kw, label) in specialKeywordLabels) {
         if (line.contains(kw, ignoreCase = true) && currentMapSpecials.add(label)) {
