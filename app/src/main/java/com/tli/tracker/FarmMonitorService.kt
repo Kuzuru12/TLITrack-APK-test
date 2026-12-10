@@ -90,38 +90,76 @@ class FarmMonitorService : Service() {
         }
     }
 
+    private var isTouchLocked = false
+    private var overlayParams: WindowManager.LayoutParams? = null
+    private var lockButtonView: TextView? = null
 
     private fun setupFloatingOverlay() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
 
         val bg = GradientDrawable().apply {
-            setColor(Color.parseColor("#CC121212"))
-            cornerRadius = 20f
-            setStroke(2, Color.parseColor("#FFB300"))
+            setColor(Color.parseColor("#B3121212")) // Nền tối bán trong suốt (70%) nhìn xuyên được map
+            cornerRadius = 14f
+            setStroke(1, Color.parseColor("#FFB300"))
         }
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = bg
-            setPadding(24, 16, 24, 16)
+            setPadding(14, 10, 14, 10)
         }
 
-        val headerText = TextView(this).apply {
-            text = "TLI Farm (4 Map gần nhất) [Thu gọn]"
+        // Thanh tiêu đề nằm ngang gồm Tên + Nút Khóa + Nút Thu gọn
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val titleText = TextView(this).apply {
+            text = "TLI Farm "
             setTextColor(Color.parseColor("#FFD54F"))
-            textSize = 12f
+            textSize = 11f
             setTypeface(null, Typeface.BOLD)
+        }
+
+        val lockBtn = TextView(this).apply {
+            text = "[🔒 Khóa]"
+            setTextColor(Color.parseColor("#81C784"))
+            textSize = 10f
+            setPadding(8, 2, 8, 2)
+            setOnClickListener {
+                setOverlayTouchLock(true)
+            }
+        }
+        lockButtonView = lockBtn
+
+        val toggleBtn = TextView(this).apply {
+            text = "[Thu gọn]"
+            setTextColor(Color.parseColor("#4FC3F7"))
+            textSize = 10f
+            setPadding(8, 2, 4, 2)
         }
 
         val bodyText = TextView(this).apply {
             text = tracker.getOverlayDisplayText()
             setTextColor(Color.WHITE)
-            textSize = 11f
-            setPadding(0, 8, 0, 0)
+            textSize = 10f // Cỡ chữ nhỏ gọn hơn để không che màn hình
+            setPadding(0, 6, 0, 0)
+            maxLines = 12  // Giới hạn tối đa 12 dòng để không tràn màn hình
         }
         contentTextView = bodyText
 
-        container.addView(headerText)
+        toggleBtn.setOnClickListener {
+            isCollapsed = !isCollapsed
+            bodyText.visibility = if (isCollapsed) View.GONE else View.VISIBLE
+            toggleBtn.text = if (isCollapsed) "[Mở rộng]" else "[Thu gọn]"
+        }
+
+        headerRow.addView(titleText)
+        headerRow.addView(lockBtn)
+        headerRow.addView(toggleBtn)
+
+        container.addView(headerRow)
         container.addView(bodyText)
         overlayView = container
 
@@ -134,41 +172,33 @@ class FarmMonitorService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 20
-            y = 120
+            y = 80
         }
-        
-        container.setOnTouchListener(object : View.OnTouchListener {
+        overlayParams = params
+
+        // Chỉ cho phép kéo thả khi chạm vào thanh tiêu đề (tránh chạm nhầm vào bảng số liệu)
+        headerRow.setOnTouchListener(object : View.OnTouchListener {
             private var initX = 0
             private var initY = 0
             private var touchX = 0f
             private var touchY = 0f
-            private var moved = false
 
             override fun onTouch(v: View?, event: MotionEvent): Boolean {
+                if (isTouchLocked) return false
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         initX = params.x
                         initY = params.y
                         touchX = event.rawX
                         touchY = event.rawY
-                        moved = false
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        val dx = (event.rawX - touchX).toInt()
-                        val dy = (event.rawY - touchY).toInt()
-                        if (kotlin.math.abs(dx) > 6 || kotlin.math.abs(dy) > 6) moved = true
-                        params.x = initX + dx
-                        params.y = initY + dy
-                        windowManager?.updateViewLayout(overlayView, params)
-                        return true
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        if (!moved) {
-                            isCollapsed = !isCollapsed
-                            bodyText.visibility = if (isCollapsed) View.GONE else View.VISIBLE
-                            headerText.text = if (isCollapsed) "TLI Farm [+]" else "TLI Farm (4 Map gần nhất) [Thu gọn]"
-                        }
+                        params.x = initX + (event.rawX - touchX).toInt()
+                        params.y = initY + (event.rawY - touchY).toInt()
+                        try {
+                            windowManager?.updateViewLayout(overlayView, params)
+                        } catch (_: Exception) {}
                         return true
                     }
                 }
@@ -176,9 +206,38 @@ class FarmMonitorService : Service() {
             }
         })
 
-        windowManager?.addView(overlayView, params)
+        try {
+            windowManager?.addView(overlayView, params)
+        } catch (_: Exception) {}
     }
 
+    private fun setOverlayTouchLock(lock: Boolean) {
+        isTouchLocked = lock
+        val params = overlayParams ?: return
+        if (lock) {
+            // Thêm cờ FLAG_NOT_TOUCHABLE để mọi cú chạm xuyên thẳng xuống game
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            overlayView?.alpha = 0.65f
+            lockButtonView?.text = "[Đã khóa - Kéo thanh TB để mở]"
+            lockButtonView?.setTextColor(Color.parseColor("#FF8A65"))
+        } else {
+            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            overlayView?.alpha = 1.0f
+            lockButtonView?.text = "[🔒 Khóa]"
+            lockButtonView?.setTextColor(Color.parseColor("#81C784"))
+        }
+        try {
+            windowManager?.updateViewLayout(overlayView, params)
+        } catch (_: Exception) {}
+    }
+
+        override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "ACTION_UNLOCK_OVERLAY") {
+            setOverlayTouchLock(false)
+        }
+        return START_STICKY
+    }
+        
         private fun resolveLogPath(): String {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedPath = prefs.getString(KEY_LOG_PATH, DEFAULT_LOG_PATH) ?: DEFAULT_LOG_PATH
@@ -234,18 +293,35 @@ class FarmMonitorService : Service() {
         }
     }
 
-    private fun startForegroundNotification() {
+        private fun startForegroundNotification() {
         val channelId = "tli_farm_channel"
         val channel = NotificationChannel(channelId, "TLI Farm Tracker", NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
 
+        val unlockIntent = Intent(this, FarmMonitorService::class.java).apply {
+            action = "ACTION_UNLOCK_OVERLAY"
+        }
+        val pendingUnlock = PendingIntent.getService(
+            this, 0, unlockIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val notification = Notification.Builder(this, channelId)
             .setContentTitle("TLI Farm Tracker đang chạy")
-            .setContentText("Hiển thị 4 map gần nhất & xuất TLI_Farm_Log.txt")
+            .setContentText("Nhấn vào đây để MỞ KHÓA thao tác chạm Popup")
             .setSmallIcon(android.R.drawable.ic_menu_save)
+            .setContentIntent(pendingUnlock)
             .build()
 
-        startForeground(1, notification)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            startForeground(
+                1,
+                notification,
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            startForeground(1, notification)
+        }
     }
 
     override fun onDestroy() {
