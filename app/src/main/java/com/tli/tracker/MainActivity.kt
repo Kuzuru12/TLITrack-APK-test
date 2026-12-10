@@ -22,6 +22,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pathBox: EditText
     private lateinit var urlBox: EditText
     private lateinit var statusText: TextView
+    private val pickFileLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+) { uri ->
+    if (uri != null) {
+        val count = PriceRepository.importFromUri(this, uri)
+        android.widget.Toast.makeText(this, "Đã nạp $count mục dữ liệu!", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+ 
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,6 +66,15 @@ class MainActivity : AppCompatActivity() {
             textSize = 11f
         }
         val btnSyncUrl = Button(this).apply { text = "Lưu link & Đồng bộ giá PC ngay" }
+
+        val btnPickFile = android.widget.Button(this).apply {
+    text = "📂 Chọn tệp Giá / Tên (.json, .txt)"
+    setOnClickListener {
+        pickFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+    }
+}
+// Thêm nút này vào LinearLayout chính của MainActivity:
+// rootLayout.addView(btnPickFile)
 
         // 3. Nút chạy bảng nổi & Tìm kiếm vật phẩm
         val btnToggle = Button(this).apply { text = "Bắt đầu theo dõi (Hiện bảng nổi)" }
