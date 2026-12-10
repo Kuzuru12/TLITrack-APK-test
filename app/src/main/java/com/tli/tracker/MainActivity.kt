@@ -22,11 +22,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pathBox: EditText
     private lateinit var urlBox: EditText
     private lateinit var statusText: TextView
-    private val pickFileLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    private val pickFileLauncher = registerForActivityResult(
+    androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
 ) { uri ->
     if (uri != null) {
         val count = PriceRepository.importFromUri(this, uri)
-        android.widget.Toast.makeText(this, "Đã nạp $count mục dữ liệu!", android.widget.Toast.LENGTH_SHORT).show()
+        refreshSearchList()
+        Toast.makeText(this, "Đã nạp $count mục dữ liệu!", Toast.LENGTH_SHORT).show()
     }
 }
  
@@ -90,6 +92,7 @@ class MainActivity : AppCompatActivity() {
         layout.addView(urlLabel)
         layout.addView(urlBox)
         layout.addView(btnSyncUrl)
+        layout.addView(btnPickFile)
         layout.addView(btnToggle)
         layout.addView(searchBox)
         layout.addView(scrollView)
