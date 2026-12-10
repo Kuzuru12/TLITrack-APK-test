@@ -184,6 +184,49 @@ object PriceRepository {
         return imported
     }
 
+        fun importFromUri(context: Context, uri: android.net.Uri): Int {
+        var count = 0
+        try {
+            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: return 0
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                val root = JsonParser.parseString(trimmed)
+                if (root.isJsonObject) {
+                    val obj = root.asJsonObject
+                    if (obj.has("items") && obj.get("items").isJsonArray) {
+                        for (el in obj.getAsJsonArray("items")) {
+                            val item = el.asJsonObject
+                            val id = item.get("id")?.asString ?: continue
+                            val name = item.get("name_en")?.asString ?: item.get("name")?.asString
+                            if (!name.isNullOrBlank()) { mutableNameMap[id] = name; count++ }
+                        }
+                    } else {
+                        for ((id, v) in obj.entrySet()) {
+                            if (v.isJsonPrimitive && v.asJsonPrimitive.isNumber && v.asDouble > 0) {
+                                mutablePriceMap[id] = v.asDouble; count++
+                            } else if (v.isJsonPrimitive && v.asJsonPrimitive.isString) {
+                                mutableNameMap[id] = v.asString; count++
+                            }
+                        }
+                    }
+                }
+            } else {
+                raw.lineSequence().forEach { line ->
+                    val parts = line.split("=", limit = 2)
+                    if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                        mutableNameMap[parts[0].trim()] = parts[1].trim(); count++
+                    }
+                }
+            }
+            if (count > 0) {
+                mutablePriceMap["100300"] = 1.0
+                refreshItemList()
+                saveInternalPrices()
+            }
+        } catch (_: Exception) {}
+        return count
+    }
+
     private fun loadInternalPrices() {
         try {
             val file = localPriceFile ?: return
