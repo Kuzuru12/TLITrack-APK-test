@@ -27,6 +27,9 @@ object PriceRepository {
     private val mutablePriceMap = mutableMapOf<String, Double>()
     private val mutableNameMap = mutableMapOf<String, String>()
     val nameMap: Map<String, String> get() = mutableNameMap
+    
+    private var localPriceFile: File? = null
+    private var localNameFile: File? = null
 
     private var localPriceFile: File? = null
     private var appContext: Context? = null
@@ -35,8 +38,10 @@ object PriceRepository {
     fun init(context: Context) {
         appContext = context.applicationContext
         localPriceFile = File(context.filesDir, "custom_prices.json")
+        localNameFile = File(context.filesDir, "custom_names.json")
         loadInternalPrices()
         importFromDownloadFolder()
+        refreshItemList()
     }
 
     fun getSavedPriceUrl(): String {
@@ -227,23 +232,26 @@ object PriceRepository {
         return count
     }
 
-    private fun loadInternalPrices() {
+        private fun loadInternalPrices() {
         try {
-            val file = localPriceFile ?: return
-            if (file.exists()) {
-                val type = object : TypeToken<Map<String, Double>>() {}.type
-                gson.fromJson<Map<String, Double>>(file.readText(), type)?.let {
-                    mutablePriceMap.putAll(it)
-                }
+            localPriceFile?.takeIf { it.exists() }?.let { f ->
+                val dType = object : TypeToken<Map<String, Double>>() {}.type
+                gson.fromJson<Map<String, Double>>(f.readText(Charsets.UTF_8), dType)?.let { mutablePriceMap.putAll(it) }
+            }
+            localNameFile?.takeIf { it.exists() }?.let { f ->
+                val sType = object : TypeToken<Map<String, String>>() {}.type
+                gson.fromJson<Map<String, String>>(f.readText(Charsets.UTF_8), sType)?.let { mutableNameMap.putAll(it) }
             }
         } catch (_: Exception) {}
     }
 
     private fun saveInternalPrices() {
         try {
-            localPriceFile?.writeText(gson.toJson(mutablePriceMap))
+            localPriceFile?.writeText(gson.toJson(mutablePriceMap), Charsets.UTF_8)
+            localNameFile?.writeText(gson.toJson(mutableNameMap), Charsets.UTF_8)
         } catch (_: Exception) {}
     }
+
 
     private fun refreshItemList() {
         val allIds = (mutableNameMap.keys + mutablePriceMap.keys).distinct()
