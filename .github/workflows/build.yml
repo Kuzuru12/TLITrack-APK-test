@@ -33,21 +33,12 @@ jobs:
             -dname "CN=TLITracker, OU=Dev, O=TLI, L=VN, S=VN, C=VN"
 
       - name: Sign Release APK
-        uses: r0adkll/sign-android-release@v1
-        with:
-          releaseDirectory: app/build/outputs/apk/release
-          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
-          alias: tli_key
-          keyStorePassword: android123
-          keyPassword: android123
-        env:
-          BUILD_TOOLS_VERSION: "34.0.0"
-        continue-on-error: true
-
-      - name: Manual Sign with apksigner (Fallback)
         run: |
           APKSIGNER=$(find $ANDROID_HOME/build-tools -name apksigner | sort -r | head -n 1)
-          UNSIGNED_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          UNSIGNED_APK=$(find app/build/outputs/apk/release -name "*-unsigned.apk" | head -n 1)
+          if [ -z "$UNSIGNED_APK" ]; then
+            UNSIGNED_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          fi
           $APKSIGNER sign --ks release.keystore --ks-key-alias tli_key \
             --ks-pass pass:android123 --key-pass pass:android123 \
             --out app/build/outputs/apk/release/TLI-FarmTracker-Signed.apk "$UNSIGNED_APK"
