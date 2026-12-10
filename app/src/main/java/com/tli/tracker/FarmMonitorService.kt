@@ -180,38 +180,56 @@ class FarmMonitorService : Service() {
     }
 
     private fun resolveLogPath(): String {
+        private fun resolveLogPath(): String {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedPath = prefs.getString(KEY_LOG_PATH, DEFAULT_LOG_PATH) ?: DEFAULT_LOG_PATH
 
-        val check = logReaderService?.readNewLogLines(savedPath, Long.MAX_VALUE)
-        val fileLen = check?.getOrNull(1)?.toLongOrNull() ?: 0L
-        if (fileLen > 0L) return savedPath
+        return try {
+            val check = logReaderService?.readNewLogLines(savedPath, Long.MAX_VALUE)
+            val fileLen = check?.getOrNull(1)?.toLongOrNull() ?: 0L
+            if (fileLen > 0L) return savedPath
 
-        val autoFound = logReaderService?.findLogFilePath() ?: ""
-        if (autoFound.isNotEmpty()) {
-            prefs.edit().putString(KEY_LOG_PATH, autoFound).apply()
-            return autoFound
+            val autoFound = logReaderService?.findLogFilePath() ?: ""
+            if (autoFound.isNotEmpty()) {
+                prefs.edit().putString(KEY_LOG_PATH, autoFound).apply()
+                return autoFound
+            }
+            savedPath
+        } catch (e: Exception) {
+            e.printStackTrace()
+            savedPath
         }
-        return savedPath
     }
 
     private fun startPollingLog() {
         serviceScope.launch {
             val activeLogPath = resolveLogPath()
-            val initResult = logReaderService?.readNewLogLines(activeLogPath, Long.MAX_VALUE)
-            if (initResult != null && initResult.size >= 2) {
-                lastOffset = initResult[1].toLongOrNull() ?: 0L
+            try {
+                val initResult = logReaderService?.readNewLogLines(activeLogPath, Long.MAX_VALUE)
+                if (initResult != null && initResult.size >= 2) {
+                    lastOffset = initResult[1].toLongOrNull() ?: 0L
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
             }
 
             while (isActive) {
                 try {
-                    val res = logReaderService?.readNewLogLines(activeLogPath, lastOffset)
-                    if (res != null && res.size >= 2) {
-                        val newText = res[0]
-                        val newOffset = res[1].toLongOrNull() ?: lastOffset
-                        if (newText.isNotEmpty()) tracker.processLogChunk(newText)
-                        lastOffset = newOffset
+                    val reader = logReaderService
+                    if (reader == null) {
+                        tryBindShizuku()
+                    } else {
+                        val res = reader.readNewLogLines(activeLogPath, lastOffset)
+                        if (res != null && res.size >= 2) {
+                            val newText = res[0]
+                            val newOffset = res[1].toLongOrNull() ?: lastOffset
+                            if (newText.isNotEmpty()) tracker.processLogChunk(newText)
+                            lastOffset = newOffset
+                        }
                     }
+                } catch (e: android.os.DeadObjectException) {
+                    logReaderService = null
+                    tryBindShizuku()
                 } catch (_: Exception) {}
                 delay(1500)
             }
