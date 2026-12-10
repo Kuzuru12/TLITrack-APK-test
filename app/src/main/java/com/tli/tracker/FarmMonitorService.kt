@@ -1,115 +1,129 @@
 package com.tli.tracker
 
-import android.app.*
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.ServiceConnection
-import android.os.IBinder
-import kotlinx.coroutines.*
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
+import android.widget.*
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.widget.addTextChangedListener
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
 
-class FarmMonitorService : Service() {
-    companion object {
-        const val PREFS_NAME = "tli_tracker_prefs"
-        const val KEY_LOG_PATH = "custom_log_path"
-        const val DEFAULT_LOG_PATH = "/storage/emulated/0/Android/data/com.xd.TLglobalTap/files/UE4Game/Torchlight/Torchlight/Saved/Logs/UE_game.log"
-    }
+class MainActivity : AppCompatActivity() {
+    private var isRunning = false
+    private lateinit var resultText: TextView
+    private lateinit var searchBox: EditText
+    private lateinit var pathBox: EditText
 
-    private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private var logReaderService: ILogReaderService? = null
-    private val tracker = MapTrackerAndExporter()
-    private var lastOffset = 0L
-
-    private val userServiceArgs = Shizuku.UserServiceArgs(
-        ComponentName("com.tli.tracker", LogReaderService::class.java.name)
-    )
-        .daemon(false)
-        .processNameSuffix("log_reader")
-        .debuggable(false)
-        .version(1)
-
-    private val connection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            logReaderService = ILogReaderService.Stub.asInterface(service)
-            startPollingLog()
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            logReaderService = null
-        }
-    }
-
-    override fun onCreate() {
-        super.onCreate()
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
         PriceRepository.init(this)
-        startForegroundNotification()
-        Shizuku.bindUserService(userServiceArgs, connection)
-    }
 
-    private fun resolveLogPath(): String {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val savedPath = prefs.getString(KEY_LOG_PATH, DEFAULT_LOG_PATH) ?: DEFAULT_LOG_PATH
+        val prefs = getSharedPreferences(FarmMonitorService.PREFS_NAME, Context.MODE_PRIVATE)
+        val currentPath = prefs.getString(FarmMonitorService.KEY_LOG_PATH, FarmMonitorService.DEFAULT_LOG_PATH)
 
-        val check = logReaderService?.readNewLogLines(savedPath, Long.MAX_VALUE)
-        val fileLen = check?.getOrNull(1)?.toLongOrNull() ?: 0L
-        if (fileLen > 0L) return savedPath
-
-        val autoFound = logReaderService?.findLogFilePath() ?: ""
-        if (autoFound.isNotEmpty()) {
-            prefs.edit().putString(KEY_LOG_PATH, autoFound).apply()
-            return autoFound
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(36, 36, 36, 36)
         }
-        return savedPath
-    }
 
-    private fun startPollingLog() {
-        serviceScope.launch {
-            val activeLogPath = resolveLogPath()
+        val statusText = TextView(this).apply { text = "Đang đồng bộ bảng giá..." }
+        val pathLabel = TextView(this).apply {
+            text = "Đường dẫn UE_game.log (Tự tìm hoặc sửa tay):"
+            setPadding(0, 16, 0, 4)
+        }
+        pathBox = EditText(this).apply {
+            setText(currentPath)
+            textSize = 12f
+        }
+        val btnSavePath = Button(this).apply { text = "Lưu đường dẫn" }
+        val btnToggle = Button(this).apply { text = "Bắt đầu theo dõi (Hiện bảng nổi)" }
+        searchBox = EditText(this).apply { hint = "Tìm tên vật phẩm hoặc ID (VD: 100300, 394006)..." }
+        val scrollView = ScrollView(this)
+        resultText = TextView(this).apply { setPadding(0, 16, 0, 16) }
 
-            val initResult = logReaderService?.readNewLogLines(activeLogPath, Long.MAX_VALUE)
-            if (initResult != null && initResult.size >= 2) {
-                lastOffset = initResult[1].toLongOrNull() ?: 0L
+        scrollView.addView(resultText)
+        layout.addView(statusText)
+        layout.addView(pathLabel)
+        layout.addView(pathBox)
+        layout.addView(btnSavePath)
+        layout.addView(btnToggle)
+        layout.addView(searchBox)
+        layout.addView(scrollView)
+        setContentView(layout)
+
+        checkStoragePermission()
+
+        btnSavePath.setOnClickListener {
+            val newPath = pathBox.text.toString().trim()
+            if (newPath.isNotEmpty()) {
+                prefs.edit().putString(FarmMonitorService.KEY_LOG_PATH, newPath).apply()
+                Toast.makeText(this, "Đã lưu đường dẫn log mới!", Toast.LENGTH_SHORT).show()
             }
+        }
 
-            while (isActive) {
-                try {
-                    val res = logReaderService?.readNewLogLines(activeLogPath, lastOffset)
-                    if (res != null && res.size >= 2) {
-                        val newText = res[0]
-                        val newOffset = res[1].toLongOrNull() ?: lastOffset
-                        if (newText.isNotEmpty()) {
-                            tracker.processLogChunk(newText)
-                        }
-                        lastOffset = newOffset
-                    }
-                } catch (_: Exception) {
+        lifecycleScope.launch {
+            val ok = PriceRepository.syncFromCommunity()
+            statusText.text = if (ok) {
+                "Sẵn sàng (${PriceRepository.nameMap.size} vật phẩm). Tự cập nhật giá chợ."
+            } else {
+                "Chế độ Offline (Dùng bảng giá đã lưu trên máy)."
+            }
+            refreshSearchList()
+        }
+
+        searchBox.addTextChangedListener { refreshSearchList() }
+
+        btnToggle.setOnClickListener {
+            if (!isRunning) {
+                if (!Settings.canDrawOverlays(this)) {
+                    Toast.makeText(this, "Vui lòng cấp quyền Hiển thị trên ứng dụng khác!", Toast.LENGTH_LONG).show()
+                    val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                    startActivity(intent)
+                    return@setOnClickListener
                 }
-                delay(1500)
+                if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                    Shizuku.requestPermission(1001)
+                    return@setOnClickListener
+                }
+                startForegroundService(Intent(this, FarmMonitorService::class.java))
+                isRunning = true
+                btnToggle.text = "Dừng & Đóng bảng nổi"
+                Toast.makeText(this, "Đã bật bảng nổi 4 map gần nhất!", Toast.LENGTH_SHORT).show()
+            } else {
+                stopService(Intent(this, FarmMonitorService::class.java))
+                isRunning = false
+                btnToggle.text = "Bắt đầu theo dõi (Hiện bảng nổi)"
+                refreshSearchList()
+                Toast.makeText(this, "Đã dừng và lưu file TLI_Farm_Log.txt!", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
-    private fun startForegroundNotification() {
-        val channelId = "tli_farm_channel"
-        val channel = NotificationChannel(channelId, "TLI Farm Tracker", NotificationManager.IMPORTANCE_LOW)
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-
-        val notification = Notification.Builder(this, channelId)
-            .setContentTitle("TLI Farm Tracker đang chạy")
-            .setContentText("Đọc log com.xd.TLglobalTap & xuất Download/TLI_Farm_Log.txt")
-            .setSmallIcon(android.R.drawable.ic_menu_save)
-            .build()
-
-        startForeground(1, notification)
+    override fun onResume() {
+        super.onResume()
+        val prefs = getSharedPreferences(FarmMonitorService.PREFS_NAME, Context.MODE_PRIVATE)
+        pathBox.setText(prefs.getString(FarmMonitorService.KEY_LOG_PATH, FarmMonitorService.DEFAULT_LOG_PATH))
+        refreshSearchList()
     }
 
-    override fun onDestroy() {
-        tracker.exportMapToTxt()
-        serviceScope.cancel()
-        Shizuku.unbindUserService(userServiceArgs, connection, true)
-        super.onDestroy()
+    private fun refreshSearchList() {
+        val list = PriceRepository.searchItems(searchBox.text.toString()).take(30)
+        resultText.text = list.joinToString("\n\n") { "• ${it.name} [${it.id}]\n   Giá: ${it.priceFe} FE" }
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    private fun checkStoragePermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+        }
+    }
 }
