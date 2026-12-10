@@ -3,6 +3,7 @@ package com.tli.tracker
 import android.content.Context
 import android.os.Environment
 import com.google.gson.Gson
+import com.google.gson.JsonElement
 import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
@@ -18,15 +19,19 @@ object PriceRepository {
     private const val KEY_PRICE_URL = "pc_price_url"
     private const val KEY_NAME_URL = "pc_name_url"
 
+    // Cổng API mở chính thức của TLI Companion & dữ liệu tên vật phẩm chuẩn từ TITrack SS14
     val DEFAULT_PRICE_URL = "https://tlicompanion.com"
-    val FALLBACK_PRICE_URL = "https://githubusercontent.com"
-    val ETOR_BACKUP_URL = "https://981001.xyz"
+    val ALT_COMPANION_URL = "https://tlicompanion.com"
+    val FALLBACK_GITHUB_URL = "https://githubusercontent.com"
     val DEFAULT_NAME_URL = "https://githubusercontent.com"
 
     private var itemList: List<ItemInfo> = emptyList()
     private val mutablePriceMap = mutableMapOf<String, Double>()
     private val mutableNameMap = mutableMapOf<String, String>()
     val nameMap: Map<String, String> get() = mutableNameMap
+
+    var lastSyncDebugInfo: String = "Chưa đồng bộ"
+        private set
 
     private var localPriceFile: File? = null
     private var localNameFile: File? = null
@@ -83,65 +88,104 @@ object PriceRepository {
 
     private fun fetchUrlText(urlStr: String): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 8000
-            readTimeout = 8000
+            connectTimeout = 10000
+            readTimeout = 10000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "TLICompanion-Android/1.0")
-            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Android) TLI-Tracker/1.0")
+            setRequestProperty("Accept", "application/json, text/plain, */*")
         }
-        if (conn.responseCode !in 200..299) throw Exception("HTTP ${conn.responseCode}")
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            throw Exception("HTTP $code")
+        }
         return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
     }
 
-    private fun parseAndMergePriceJson(rawJson: String): Int {
-        var count = 0
-        val trimmed = rawJson.trim()
-        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return 0
-
-        val rootElement = JsonParser.parseString(trimmed)
-        if (!rootElement.isJsonObject) return 0
-
-        val obj = rootElement.asJsonObject
-        val targetObj = if (obj.has("prices") && obj.get("prices").isJsonObject) {
-            obj.getAsJsonObject("prices")
-        } else obj
-
-        if (targetObj.has("data") && targetObj.get("data").isJsonArray) {
-            for (el in targetObj.getAsJsonArray("data")) {
-                if (!el.isJsonObject) continue
-                val item = el.asJsonObject
-                val id = item.get("id")?.asString ?: continue
-                val p = item.get("price")?.asDouble ?: item.get("fe")?.asDouble ?: 0.0
-                if (p > 0.0) { mutablePriceMap[id] = p; count++ }
-                val n = item.get("name")?.asString ?: item.get("name_en")?.asString
-                if (!n.isNullOrBlank()) mutableNameMap[id] = n
+    private fun extractPriceFromObject(obj: com.google.gson.JsonObject): Double {
+        val keys = listOf("price", "price_fe", "fe", "unitPrice", "unit_price", "median", "avg", "value")
+        for (k in keys) {
+            val el = obj.get(k)
+            if (el != null && el.isJsonPrimitive && el.asJsonPrimitive.isNumber) {
+                val v = el.asDouble
+                if (v > 0.0) return v
             }
         }
+        return 0.0
+    }
 
-        for ((id, valueEl) in targetObj.entrySet()) {
-            if (id == "data" || id == "updatedAt" || id == "season") continue
-            if (valueEl.isJsonPrimitive && valueEl.asJsonPrimitive.isNumber) {
-                val p = valueEl.asDouble
+    private fun extractIdFromObject(obj: com.google.gson.JsonObject): String? {
+        val keys = listOf("id", "item_id", "itemId", "base_id", "baseId", "cfgId")
+        for (k in keys) {
+            val el = obj.get(k)
+            if (el != null && el.isJsonPrimitive) {
+                val s = el.asString.trim()
+                if (s.isNotEmpty() && s != "0") return s
+            }
+        }
+        return null
+    }
+
+    private fun extractNameFromObject(obj: com.google.gson.JsonObject): String? {
+        val keys = listOf("name_en", "name", "en", "title", "zhName")
+        for (k in keys) {
+            val el = obj.get(k)
+            if (el != null && el.isJsonPrimitive && el.asJsonPrimitive.isString) {
+                val s = el.asString.trim()
+                if (s.isNotEmpty()) return s
+            }
+        }
+        return null
+    }
+
+    private fun parseElementRecursive(el: JsonElement): Int {
+        var count = 0
+        if (el.isJsonArray) {
+            for (child in el.asJsonArray) {
+                if (!child.isJsonObject) continue
+                val item = child.asJsonObject
+                val id = extractIdFromObject(item) ?: continue
+                val p = extractPriceFromObject(item)
                 if (p > 0.0) { mutablePriceMap[id] = p; count++ }
-            } else if (valueEl.isJsonObject) {
-                val sub = valueEl.asJsonObject
-                val p = sub.get("price")?.asDouble ?: sub.get("fe")?.asDouble ?: sub.get("unitPrice")?.asDouble ?: 0.0
-                if (p > 0.0) { mutablePriceMap[id] = p; count++ }
-                val n = sub.get("name")?.asString ?: sub.get("name_en")?.asString ?: sub.get("zhName")?.asString
-                if (!n.isNullOrBlank()) mutableNameMap[id] = n
+                extractNameFromObject(item)?.let { mutableNameMap[id] = it }
+            }
+        } else if (el.isJsonObject) {
+            val obj = el.asJsonObject
+            // Nếu bọc trong key "prices", "data", hoặc "items"
+            for (wrapKey in listOf("prices", "data", "items", "result")) {
+                if (obj.has(wrapKey) && (obj.get(wrapKey).isJsonObject || obj.get(wrapKey).isJsonArray)) {
+                    count += parseElementRecursive(obj.get(wrapKey))
+                }
+            }
+            // Nếu là Map dạng { "100300": 1.0 } hoặc { "100300": { "price": 1.0 } }
+            for ((key, valEl) in obj.entrySet()) {
+                if (!key.all { it.isDigit() }) continue
+                if (valEl.isJsonPrimitive && valEl.asJsonPrimitive.isNumber) {
+                    val p = valEl.asDouble
+                    if (p > 0.0) { mutablePriceMap[key] = p; count++ }
+                } else if (valEl.isJsonObject) {
+                    val sub = valEl.asJsonObject
+                    val p = extractPriceFromObject(sub)
+                    if (p > 0.0) { mutablePriceMap[key] = p; count++ }
+                    extractNameFromObject(sub)?.let { mutableNameMap[key] = it }
+                }
             }
         }
         return count
     }
+
+    private fun parseAndMergePriceJson(rawJson: String): Int {
+        val trimmed = rawJson.trim()
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return 0
+        return parseElementRecursive(JsonParser.parseString(trimmed))
+    }
     suspend fun syncFromPCShare(): Pair<Boolean, Int> = withContext(Dispatchers.IO) {
         importFromDownloadFolder()
         val primaryUrl = getSavedPriceUrl()
-        val savedNameUrl = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            ?.getString(KEY_NAME_URL, DEFAULT_NAME_URL) ?: DEFAULT_NAME_URL
-        val nameUrl = if (savedNameUrl == "https://githubusercontent.com") DEFAULT_NAME_URL else savedNameUrl
+        val errors = mutableListOf<String>()
 
+        // 1. Tải danh sách tên vật phẩm từ TITrack (SS14)
         try {
-            val nameJson = fetchUrlText(nameUrl)
+            val nameJson = fetchUrlText(DEFAULT_NAME_URL)
             val root = JsonParser.parseString(nameJson.trim())
             if (root.isJsonObject) {
                 val obj = root.asJsonObject
@@ -149,8 +193,8 @@ object PriceRepository {
                     for (el in obj.getAsJsonArray("items")) {
                         if (!el.isJsonObject) continue
                         val item = el.asJsonObject
-                        val id = item.get("id")?.asString ?: continue
-                        val name = item.get("name_en")?.asString ?: item.get("name")?.asString
+                        val id = extractIdFromObject(item) ?: continue
+                        val name = extractNameFromObject(item)
                         if (!name.isNullOrBlank()) mutableNameMap[id] = name
                     }
                 } else {
@@ -160,17 +204,34 @@ object PriceRepository {
                         }
                     }
                 }
+            } else if (root.isJsonArray) {
+                parseElementRecursive(root)
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            errors.add("Tên đồ: ${e.message}")
+        }
 
-        val candidateUrls = listOf(primaryUrl, FALLBACK_PRICE_URL, ETOR_BACKUP_URL).distinct()
+        // 2. Thử lần lượt các nguồn giá của PC (TLI Companion API -> v1 -> GitHub)
+        val candidateUrls = listOf(primaryUrl, ALT_COMPANION_URL, FALLBACK_GITHUB_URL).distinct()
         var updatedCount = 0
+
         for (url in candidateUrls) {
             try {
                 val rawText = fetchUrlText(url)
                 updatedCount = parseAndMergePriceJson(rawText)
-                if (updatedCount > 0) break
-            } catch (_: Exception) {}
+                if (updatedCount > 0) {
+                    lastSyncDebugInfo = "OK ($updatedCount món từ $url)"
+                    break
+                } else {
+                    errors.add("$url -> JSON rỗng/lạ")
+                }
+            } catch (e: Exception) {
+                errors.add("$url -> ${e.message}")
+            }
+        }
+
+        if (updatedCount == 0) {
+            lastSyncDebugInfo = "Lỗi: ${errors.joinToString(" | ")}"
         }
 
         mutablePriceMap["100300"] = 1.0
@@ -214,20 +275,9 @@ object PriceRepository {
                 count += parseAndMergePriceJson(trimmed)
                 val root = JsonParser.parseString(trimmed)
                 if (root.isJsonObject) {
-                    val obj = root.asJsonObject
-                    if (obj.has("items") && obj.get("items").isJsonArray) {
-                        for (el in obj.getAsJsonArray("items")) {
-                            if (!el.isJsonObject) continue
-                            val item = el.asJsonObject
-                            val id = item.get("id")?.asString ?: continue
-                            val name = item.get("name_en")?.asString ?: item.get("name")?.asString
-                            if (!name.isNullOrBlank()) { mutableNameMap[id] = name; count++ }
-                        }
-                    } else {
-                        for ((id, v) in obj.entrySet()) {
-                            if (v.isJsonPrimitive && v.asJsonPrimitive.isString) {
-                                mutableNameMap[id] = v.asString; count++
-                            }
+                    for ((id, v) in root.asJsonObject.entrySet()) {
+                        if (v.isJsonPrimitive && v.asJsonPrimitive.isString) {
+                            mutableNameMap[id] = v.asString; count++
                         }
                     }
                 }
@@ -265,6 +315,9 @@ object PriceRepository {
         try {
             localPriceFile?.writeText(gson.toJson(mutablePriceMap), Charsets.UTF_8)
             localNameFile?.writeText(gson.toJson(mutableNameMap), Charsets.UTF_8)
+            // Đồng thời xuất bản sao ra thư mục Download để bạn dễ kiểm tra hoặc chép sang PC
+            val downloadDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            File(downloadDir, "TLI_Prices_Learned.json").writeText(gson.toJson(mutablePriceMap), Charsets.UTF_8)
         } catch (_: Exception) {}
     }
 
