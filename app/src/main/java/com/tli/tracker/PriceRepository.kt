@@ -19,9 +19,10 @@ object PriceRepository {
     private const val KEY_NAME_URL = "pc_name_url"
 
     // Đường dẫn mặc định (tách chuỗi để không bị lỗi định dạng khi copy)
-    val DEFAULT_PRICE_URL = "https://" + "https://githubusercontent.com"
-    val DEFAULT_NAME_URL = "https://" + "https://githubusercontent.com"
-
+    val DEFAULT_PRICE_URL = "https://etor-zero." + "981001.xyz/etor-api/api/prices-snapshot/14"
+    val FALLBACK_PRICE_URL = "https://etor-beta." + "710421059.xyz/etor-api/api/prices-snapshot/14"
+    val DEFAULT_NAME_URL = "https://githubusercontent.com" + "astockman99/TITrack/main/tlidb_items_seed_en.json"
+    
     private var itemList: List<ItemInfo> = emptyList()
     private val mutablePriceMap = mutableMapOf<String, Double>()
     private val mutableNameMap = mutableMapOf<String, String>()
@@ -100,6 +101,19 @@ object PriceRepository {
 
             if (rootElement.isJsonObject) {
                 val obj = rootElement.asJsonObject
+                                // Đọc mảng "data" từ API của ETor PC
+                if (obj.has("data") && obj.get("data").isJsonArray) {
+                    for (el in obj.getAsJsonArray("data")) {
+                        val item = el.asJsonObject
+                        val id = item.get("id")?.asString ?: continue
+                        val p = item.get("price")?.asDouble ?: 0.0
+                        if (p > 0.0) {
+                            mutablePriceMap[id] = p
+                            updatedCount++
+                        }
+                    }
+                }
+                
                 for ((id, valueEl) in obj.entrySet()) {
                     if (valueEl.isJsonPrimitive && valueEl.asJsonPrimitive.isNumber) {
                         val p = valueEl.asDouble
