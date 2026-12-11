@@ -5,6 +5,14 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
+enum class ItemZone(val label: String) {
+    BEACON("Beacon"),
+    COMPASS("Compass"),
+    NETHERREALM("Netherrealm"),
+    DEEPSPACE("Deepspace Netherrealm"),
+    DROP("Drop")
+}
+
 data class MapSummary(
     val mapNumber: Int,
     val costFe: Double,
@@ -19,6 +27,19 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     companion object {
         const val FE_BASE_ID = "100300"
         const val TAX_MULTIPLIER = 0.875
+
+        // Phân vùng loại vật phẩm theo ID & tên để tính chuẩn chi phí mở map vs đồ nhặt
+        fun classifyItem(itemId: String, itemName: String): ItemZone {
+            val idNum = itemId.toLongOrNull() ?: 0L
+            val lower = itemName.lowercase()
+            return when {
+                lower.contains("deepspace") || idNum in 5029L..5035L -> ItemZone.DEEPSPACE
+                lower.contains("netherrealm") || lower.contains("resonance") || idNum in 5020L..5028L -> ItemZone.NETHERREALM
+                lower.contains("compass") || idNum in 10100L..10999L -> ItemZone.COMPASS
+                lower.contains("beacon") || lower.contains("probe") || idNum in 20100L..20999L -> ItemZone.BEACON
+                else -> ItemZone.DROP
+            }
+        }
     }
 
     private val itemAddOrUpdateRegex = Regex(
@@ -35,11 +56,9 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         """ItemChange@ ProtoName=(MoveWareHouseItems|Xchg\w*|Booth\w*|Mail\w*) end""",
         RegexOption.IGNORE_CASE
     )
-    private val fightUiVisibleTrueRegex = Regex(
-        """FightUIVisibleMgr@SetFightUIVisible = true, VisibleReason = PortalLevelScene"""
-    )
-    private val fightUiVisibleFalseRegex = Regex(
-        """FightUIVisibleMgr@SetFightUIVisible = false"""
+    // Bắt mọi thay đổi VisibleReason của FightUIVisibleMgr (PortalLevelScene = trong map, lý do khác = về Hideout/Thành)
+    private val fightUiReasonRegex = Regex(
+        """FightUIVisibleMgr@SetFightUIVisible\s*=\s*(true|false)(?:,\s*VisibleReason\s*=\s*([A-Za-z0-9_]+))?"""
     )
     private val hideoutSceneRegex = Regex(
         """(?:LoadMap:|OpenLevel|SeamlessTravel|CurrentMap|MapName|LevelName|SceneName).*?(?:Hideout|MainHall|PlayerHouse|Home|Town|MainCity|SafeZone|Hub|EmberRest|Sanctuary|Shelter)""",
@@ -88,9 +107,9 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private var sessionTotalMapSec = 0L
     private var sessionCompletedMaps = 0
 
-    
-        private val mapSpecialEventRegex = Regex(
-        """(?:Affix|Modifier|LevelEvent|MonsterSpawn|GamePlay|Mechanic|Season|SpawnNpc|AddBuff|Treasure|Goblin|Wandering|Divine|Tartarus|Arcana|Dream|DarkSurge|Cube|Aeterna|Clockwork|Frozen|Outlaw|Overrealm|Sandlord|Boss|Watcher)[^\r\n]*""",
+    // Chỉ bắt đúng sự kiện cơ chế đặc biệt của map (tránh bắt nhầm từ khóa rác hệ thống)
+    private val mapSpecialEventRegex = Regex(
+        """(?:LevelEvent|DungeonMechanic|SpawnPlay|MapMechanic|GameplayEvent).*?(?:Treasure|Goblin|Wandering|Divine|GodOfWar|Goddess|Hunting|Machine|Tartarus|Arcana|Dream|Nightmare|DarkSurge|Cube|Desire|Aeterna|Clockwork|Frozen|Canvas|Outlaw|Sandlord|Overrealm)""",
         RegexOption.IGNORE_CASE
     )
     private val specialKeywordLabels = listOf(
@@ -111,14 +130,11 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         "Desire" to "🎲 Khối Lập Phương",
         "Aeterna" to "🏛️ Aeterna",
         "Clockwork" to "🕰️ Búp Bê Dây Cót",
-        "Ballet" to "🕰️ Búp Bê Dây Cót",
         "Frozen" to "❄️ Băng Tuyết",
         "Canvas" to "🎨 Họa Đô",
         "Outlaw" to "🤠 Ngoài Vòng Pháp Luật",
         "Sandlord" to "🏜️ Chúa Tể Cát",
-        "Overrealm" to "🌌 Ngoại Giới",
-        "Watcher" to "👑 Hộ Vệ",
-        "Boss" to "👑 Tăng Rơi Boss"
+        "Overrealm" to "🌌 Ngoại Giới"
     )
     private val currentMapSpecials = mutableSetOf<String>()
 
@@ -144,12 +160,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
             }
         }
 
-        // Luôn hiển thị dòng đặc biệt: ghi "Trống" nếu map không có sự kiện đặc biệt nào
-        val specialText = if (currentMapSpecials.isEmpty()) {
-            "Trống"
-        } else {
-            currentMapSpecials.joinToString(", ")
-        }
+        val specialText = if (currentMapSpecials.isEmpty()) "Trống" else currentMapSpecials.joinToString(", ")
         sb.appendLine("★ Map: $specialText")
         sb.appendLine("====================")
 
@@ -172,19 +183,38 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         return sb.toString()
     }
 
+    // Gọi định kỳ mỗi 1.5s từ FarmMonitorService để tự chốt map ngay cả khi đứng yên trong Hideout
+    fun onTick() {
+        var changed = false
+        val now = System.currentTimeMillis()
+        if (lastLearnedPriceNote.isNotEmpty() && now - lastLearnedPriceTimeMs > 1000L) {
+            lastLearnedPriceNote = ""
+            changed = true
+        }
+        if (leftCombatUiPending && !isReconnecting && (now - pendingLeaveTimeMs > 5000L)) {
+            if (completeCurrentMapIfNeeded()) {
+                changed = true
+            }
+        }
+        if (changed) {
+            onStatsUpdated(getOverlayDisplayText())
+        }
+    }
+
     private fun completeCurrentMapIfNeeded(): Boolean {
         leftCombatUiPending = false
+        currentMapSpecials.clear()
         if (isInCombatMap && hasCurrentData()) {
             exportMapToTxt()
             currentMapCount++
             resetCurrentMapData()
-            currentMapSpecials.clear()
             isInCombatMap = false
             return true
         }
         isInCombatMap = false
         return false
     }
+
     fun processLogChunk(chunk: String) {
         var changed = false
         val now = System.currentTimeMillis()
@@ -194,7 +224,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
             changed = true
         }
 
-        if (leftCombatUiPending && !isReconnecting && (now - pendingLeaveTimeMs > 6000L)) {
+        if (leftCombatUiPending && !isReconnecting && (now - pendingLeaveTimeMs > 5000L)) {
             if (completeCurrentMapIfNeeded()) {
                 changed = true
             }
@@ -269,36 +299,50 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 return@forEach
             }
 
+            // Xử lý chuyển cảnh: Bắt chính xác VisibleReason và LoadMap về Hideout
+            val uiMatch = fightUiReasonRegex.find(line)
             if (hideoutSceneRegex.containsMatchIn(line)) {
                 isReconnecting = false
                 if (completeCurrentMapIfNeeded()) {
                     changed = true
                 }
-            } else if (fightUiVisibleFalseRegex.containsMatchIn(line)) {
-                if (isInCombatMap && !isReconnecting) {
-                    leftCombatUiPending = true
-                    pendingLeaveTimeMs = System.currentTimeMillis()
-                }
-                        } else if (fightUiVisibleTrueRegex.containsMatchIn(line)) {
-                isReconnecting = false
-                leftCombatUiPending = false
-                if (!isInCombatMap) {
-                    if (mapCostItems.isEmpty()) {
-                        mapStartTime = System.currentTimeMillis()
+            } else if (uiMatch != null) {
+                val isVisible = uiMatch.groupValues.getOrElse(1) { "" } == "true"
+                val reason = uiMatch.groupValues.getOrElse(2) { "" }
+                if (!isVisible) {
+                    if (isInCombatMap && !isReconnecting) {
+                        leftCombatUiPending = true
+                        pendingLeaveTimeMs = System.currentTimeMillis()
                     }
-                    currentMapSpecials.clear()
-                    isInCombatMap = true
-                    changed = true
+                } else {
+                    isReconnecting = false
+                    if (reason == "PortalLevelScene") {
+                        leftCombatUiPending = false
+                        if (!isInCombatMap) {
+                            if (mapCostItems.isEmpty()) {
+                                mapStartTime = System.currentTimeMillis()
+                            }
+                            currentMapSpecials.clear()
+                            isInCombatMap = true
+                            changed = true
+                        }
+                    } else if (reason.isNotEmpty()) {
+                        // VisibleReason là HideoutScene / MainHallScene / TownScene -> Về thành ngay lập tức
+                        if (completeCurrentMapIfNeeded()) {
+                            changed = true
+                        }
+                    }
                 }
             }
 
-            if (mapSpecialEventRegex.containsMatchIn(line)) {
+            if (isInCombatMap && mapSpecialEventRegex.containsMatchIn(line)) {
                 for ((kw, label) in specialKeywordLabels) {
                     if (line.contains(kw, ignoreCase = true) && currentMapSpecials.add(label)) {
                         changed = true
                     }
                 }
             }
+
             val addOrUpdateMatch = itemAddOrUpdateRegex.find(line)
             if (addOrUpdateMatch != null) {
                 val baseId = addOrUpdateMatch.groupValues.getOrElse(1) { "" }
@@ -324,8 +368,13 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                         else lootedItems[baseId] = (lootedItems[baseId] ?: 0) + delta
                         changed = true
                     } else if (delta < 0) {
-                        mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + (-delta)
-                        changed = true
+                        // Chỉ tính vào chi phí map nếu vật phẩm thuộc 4 nhóm mở map (Beacon, Compass, Netherrealm, Deepspace)
+                        val name = PriceRepository.nameMap[baseId] ?: ""
+                        val zone = classifyItem(baseId, name)
+                        if (zone != ItemZone.DROP || baseId != FE_BASE_ID) {
+                            mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + (-delta)
+                            changed = true
+                        }
                     }
                 }
             }
@@ -338,7 +387,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 val slotKey = "${pageId}_${slotId}"
                 val oldNum = slotState[slotKey] ?: 1
 
-                if (pageId == "102" && !isIgnoredProto && !isReconnecting && oldNum > 0) {
+                if (pageId == "102" && !isIgnoredProto && !isReconnecting && oldNum > 0 && baseId != FE_BASE_ID) {
                     mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + oldNum
                     changed = true
                 }
@@ -415,6 +464,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         mapCostItems.clear()
         rawFeDropped = 0
         lootedItems.clear()
+        currentMapSpecials.clear()
     }
 
     fun finishSessionAndExport() {
@@ -422,8 +472,8 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
             exportMapToTxt()
             currentMapCount++
             resetCurrentMapData()
-            currentMapSpecials.clear()
         }
+        currentMapSpecials.clear()
         isInCombatMap = false
         leftCombatUiPending = false
         onStatsUpdated(getOverlayDisplayText())
@@ -449,7 +499,8 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         sb.appendLine("1. CHI PHÍ BẢN ĐỒ (Khoản âm): -${fmt(summary.costFe)} FE")
         mapCostItems.forEach { (id, count) ->
             val name = PriceRepository.nameMap[id] ?: "Vật phẩm #$id"
-            sb.appendLine("  - $name (ID: $id) x$count : -${fmt(PriceRepository.getPrice(id) * count)} FE")
+            val zone = classifyItem(id, name)
+            sb.appendLine("  - [${zone.label}] $name (ID: $id) x$count : -${fmt(PriceRepository.getPrice(id) * count)} FE")
         }
 
         sb.appendLine("2. TỔNG FE NHẶT TRỰC TIẾP: +${fmt(summary.rawFe.toDouble())} FE")
