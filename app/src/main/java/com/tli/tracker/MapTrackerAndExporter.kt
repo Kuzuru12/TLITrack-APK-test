@@ -28,7 +28,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         const val FE_BASE_ID = "100300"
         const val TAX_MULTIPLIER = 0.875
 
-        // Phân vùng loại vật phẩm theo ID & tên để tính chuẩn chi phí mở map vs đồ nhặt
         fun classifyItem(itemId: String, itemName: String): ItemZone {
             val idNum = itemId.toLongOrNull() ?: 0L
             val lower = itemName.lowercase()
@@ -40,6 +39,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 else -> ItemZone.DROP
             }
         }
+    }
 
     private val itemAddOrUpdateRegex = Regex(
         """ItemChange@ (?:Add|Update) Id=(\d+)_[^\s]+ BagNum=(\d+) in PageId=(\d+) SlotId=(\d+)"""
@@ -55,7 +55,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         """ItemChange@ ProtoName=(MoveWareHouseItems|Xchg\w*|Booth\w*|Mail\w*) end""",
         RegexOption.IGNORE_CASE
     )
-    // Bắt mọi thay đổi VisibleReason của FightUIVisibleMgr (PortalLevelScene = trong map, lý do khác = về Hideout/Thành)
     private val fightUiReasonRegex = Regex(
         """FightUIVisibleMgr@SetFightUIVisible\s*=\s*(true|false)(?:,\s*VisibleReason\s*=\s*([A-Za-z0-9_]+))?"""
     )
@@ -106,18 +105,21 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private var sessionTotalMapSec = 0L
     private var sessionCompletedMaps = 0
 
-    // Chỉ bắt đúng sự kiện cơ chế đặc biệt của map (tránh bắt nhầm từ khóa rác hệ thống)
+    // Mở rộng nhận diện mọi dòng buff/cơ chế đặc biệt của map (cả trong map & lúc kích hoạt cổng)
     private val mapSpecialEventRegex = Regex(
-        """(?:LevelEvent|DungeonMechanic|SpawnPlay|MapMechanic|GameplayEvent).*?(?:Treasure|Goblin|Wandering|Divine|GodOfWar|Goddess|Hunting|Machine|Tartarus|Arcana|Dream|Nightmare|DarkSurge|Cube|Desire|Aeterna|Clockwork|Frozen|Canvas|Outlaw|Sandlord|Overrealm)""",
+        """(?:LevelEvent|DungeonMechanic|DungeonAffix|MapAffix|SpawnPlay|MapMechanic|GameplayEvent|SubPlay|AddBuff|FightMgr).*?(?:Treasure|Goblin|LootGoblin|Wandering|Mist|Divine|GodOfWar|Might|Goddess|Grace|Hunting|Machine|Machinery|Tartarus|Void|Arcana|Dream|Nightmare|DarkSurge|Surge|Cube|Desire|Aeterna|Clockwork|Ballet|Frozen|Canvas|Outlaw|Sandlord|Overrealm)""",
         RegexOption.IGNORE_CASE
     )
     private val specialKeywordLabels = listOf(
         "Treasure" to "💰 Quái Kho Báu",
         "Goblin" to "💰 Quái Kho Báu",
         "Wandering" to "👻 Quái Lang Thang",
+        "Mist" to "🌫️ Sương Mù",
         "Divine" to "✨ Thần Linh",
         "GodOfWar" to "⚔️ Chiến Thần",
+        "Might" to "⚔️ Chiến Thần",
         "Goddess" to "🌟 Nữ Thần",
+        "Grace" to "🌟 Nữ Thần",
         "Hunting" to "🏹 Săn Bắn",
         "Machine" to "⚙️ Cỗ Máy",
         "Tartarus" to "🌀 Tartarus",
@@ -129,6 +131,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         "Desire" to "🎲 Khối Lập Phương",
         "Aeterna" to "🏛️ Aeterna",
         "Clockwork" to "🕰️ Búp Bê Dây Cót",
+        "Ballet" to "🕰️ Búp Bê Dây Cót",
         "Frozen" to "❄️ Băng Tuyết",
         "Canvas" to "🎨 Họa Đô",
         "Outlaw" to "🤠 Ngoài Vòng Pháp Luật",
@@ -181,8 +184,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         }
         return sb.toString()
     }
-
-    // Gọi định kỳ mỗi 1.5s từ FarmMonitorService để tự chốt map ngay cả khi đứng yên trong Hideout
     fun onTick() {
         var changed = false
         val now = System.currentTimeMillis()
@@ -298,7 +299,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 return@forEach
             }
 
-            // Xử lý chuyển cảnh: Bắt chính xác VisibleReason và LoadMap về Hideout
             val uiMatch = fightUiReasonRegex.find(line)
             if (hideoutSceneRegex.containsMatchIn(line)) {
                 isReconnecting = false
@@ -321,12 +321,10 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                             if (mapCostItems.isEmpty()) {
                                 mapStartTime = System.currentTimeMillis()
                             }
-                            currentMapSpecials.clear()
                             isInCombatMap = true
                             changed = true
                         }
                     } else if (reason.isNotEmpty()) {
-                        // VisibleReason là HideoutScene / MainHallScene / TownScene -> Về thành ngay lập tức
                         if (completeCurrentMapIfNeeded()) {
                             changed = true
                         }
@@ -334,7 +332,8 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 }
             }
 
-            if (isInCombatMap && mapSpecialEventRegex.containsMatchIn(line)) {
+            // Bắt buff rơi đặc biệt của map (cả ngay lúc mở map chuẩn bị vào cổng lẫn khi đang trong map)
+            if ((isInCombatMap || mapCostItems.isNotEmpty()) && mapSpecialEventRegex.containsMatchIn(line)) {
                 for ((kw, label) in specialKeywordLabels) {
                     if (line.contains(kw, ignoreCase = true) && currentMapSpecials.add(label)) {
                         changed = true
@@ -342,6 +341,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 }
             }
 
+            // Theo dõi mọi ngăn túi (PageId 102 = Túi chính, 103/104/106 = Túi nguyên liệu / La bàn / Beacon)
             val addOrUpdateMatch = itemAddOrUpdateRegex.find(line)
             if (addOrUpdateMatch != null) {
                 val baseId = addOrUpdateMatch.groupValues.getOrElse(1) { "" }
@@ -354,23 +354,32 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 val oldNum = slotState[slotKey]
                 slotState[slotKey] = newBagNum
 
-                if (pageId == "102" && baseId == FE_BASE_ID) {
+                if (baseId == FE_BASE_ID) {
                     feSlotAmounts[slotKey] = newBagNum
                     changed = true
                 }
 
-                if (pageId == "102" && !isIgnoredProto && !isReconnecting) {
-                    if (oldNum == null && !isAddEvent) return@forEach
+                if (!isIgnoredProto && !isReconnecting) {
+                    val name = PriceRepository.nameMap[baseId] ?: ""
+                    val zone = classifyItem(baseId, name)
+
+                    if (oldNum == null && !isAddEvent) {
+                        // Lần đầu thấy vật phẩm mở map bị trừ (chưa có trong slotState) -> Tính tiêu hao 1 đơn vị
+                        if (zone != ItemZone.DROP && baseId != FE_BASE_ID) {
+                            mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + 1
+                            changed = true
+                        }
+                        return@forEach
+                    }
+
                     val delta = newBagNum - (oldNum ?: 0)
                     if (delta > 0) {
                         if (baseId == FE_BASE_ID) rawFeDropped += delta
                         else lootedItems[baseId] = (lootedItems[baseId] ?: 0) + delta
                         changed = true
-                    } else if (delta < 0) {
-                        // Chỉ tính vào chi phí map nếu vật phẩm thuộc 4 nhóm mở map (Beacon, Compass, Netherrealm, Deepspace)
-                        val name = PriceRepository.nameMap[baseId] ?: ""
-                        val zone = classifyItem(baseId, name)
-                        if (zone != ItemZone.DROP || baseId != FE_BASE_ID) {
+                    } else if (delta < 0 && baseId != FE_BASE_ID) {
+                        // Bất kỳ vật phẩm mở map nào (Beacon, Compass, Probe, Netherrealm, Deepspace) giảm số lượng đều tính vào Chi phí map
+                        if (zone != ItemZone.DROP || pageId != "102") {
                             mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + (-delta)
                             changed = true
                         }
@@ -386,12 +395,16 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 val slotKey = "${pageId}_${slotId}"
                 val oldNum = slotState[slotKey] ?: 1
 
-                if (pageId == "102" && !isIgnoredProto && !isReconnecting && oldNum > 0 && baseId != FE_BASE_ID) {
-                    mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + oldNum
-                    changed = true
+                if (!isIgnoredProto && !isReconnecting && oldNum > 0 && baseId != FE_BASE_ID) {
+                    val name = PriceRepository.nameMap[baseId] ?: ""
+                    val zone = classifyItem(baseId, name)
+                    if (zone != ItemZone.DROP || pageId != "102") {
+                        mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + oldNum
+                        changed = true
+                    }
                 }
                 slotState.remove(slotKey)
-                if (pageId == "102" && baseId == FE_BASE_ID) {
+                if (baseId == FE_BASE_ID) {
                     feSlotAmounts.remove(slotKey)
                     changed = true
                 }
@@ -402,7 +415,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
             onStatsUpdated(getOverlayDisplayText())
         }
     }
-
     private fun hasCurrentData(): Boolean =
         rawFeDropped > 0 || lootedItems.isNotEmpty() || mapCostItems.isNotEmpty()
 
