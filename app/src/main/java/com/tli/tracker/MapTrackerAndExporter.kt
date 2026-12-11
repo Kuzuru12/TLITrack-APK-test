@@ -28,18 +28,10 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         """ItemChange@ Delete Id=(\d+)_[^\s]+ in PageId=(\d+) SlotId=(\d+)"""
     )
     private val protoStartRegex = Regex(
-        """ItemChange@ ProtoName=(MoveWareHouseItems|Xchg\w*|Booth\w*|Mail\w*) start""",
-        RegexOption.IGNORE_CASE
-    )
-    private val protoEndRegex = Regex(
-        """ItemChange@ ProtoName=(MoveWareHouseItems|Xchg\w*|Booth\w*|Mail\w*) end""",
-        RegexOption.IGNORE_CASE
-    )
-    private val protoStartEquipRegex = Regex(
         """ItemChange@ ProtoName=(MoveWareHouseItems|Xchg\w*|Booth\w*|Mail\w*|Equip\w*|UnEquip\w*|PutOn\w*|TakeOff\w*|Destiny\w*|Fate\w*) start""",
         RegexOption.IGNORE_CASE
     )
-    private val protoEndEquipRegex = Regex(
+    private val protoEndRegex = Regex(
         """ItemChange@ ProtoName=(MoveWareHouseItems|Xchg\w*|Booth\w*|Mail\w*|Equip\w*|UnEquip\w*|PutOn\w*|TakeOff\w*|Destiny\w*|Fate\w*) end""",
         RegexOption.IGNORE_CASE
     )
@@ -97,8 +89,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private var sessionTotalProfitFe = 0.0
     private var sessionTotalMapSec = 0L
     private var sessionCompletedMaps = 0
-
-    private val mapSpecialEventRegex = Regex(
         // Chỉ bắt các phụ tố rơi ngẫu nhiên đặc biệt (loại bỏ hoàn toàn mô tả mặc định của map)
     private val mapSpecialEventRegex = Regex(
         """(?:\+Description\s*\[|EMapTreasureChest|UI_S16_(?:Red|Color)_Chest)[^\r\n]*""",
@@ -472,8 +462,8 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         sb.appendLine("--------------------------------------------------")
         sb.appendLine("1. CHI PHÍ BẢN ĐỒ (Khoản âm): -${fmt(summary.costFe)} FE")
         mapCostItems.forEach { (id, count) ->
-            val name = PriceRepository.nameMap[id] ?: "Vật phẩm #$id"
-            sb.appendLine("  - [${zone.label}] $name (ID: $id) x$count : -${fmt(PriceRepository.getPrice(id) * count)} FE")
+        val name = PriceRepository.nameMap[id] ?: "Vật phẩm #$id"
+        sb.appendLine("  - $name (ID: $id) x$count : -${fmt(PriceRepository.getPrice(id) * count)} FE")
         }
 
         sb.appendLine("2. TỔNG FE NHẶT TRỰC TIẾP: +${fmt(summary.rawFe.toDouble())} FE")
@@ -481,7 +471,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         lootedItems.forEach { (id, count) ->
             val name = PriceRepository.nameMap[id] ?: "Vật phẩm #$id"
             val netVal = PriceRepository.getPrice(id) * count * TAX_MULTIPLIER
-            sb.appendLine("  - $name (ID: $id) x$count : -${fmt(PriceRepository.getPrice(id) * count)} FE")
+            sb.appendLine("  + $name (ID: $id) x$count : ${fmt(netVal)} FE (Sau thuế)")
         }
 
         sb.appendLine("--------------------------------------------------")
