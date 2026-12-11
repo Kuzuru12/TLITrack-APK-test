@@ -19,11 +19,10 @@ object PriceRepository {
     private const val KEY_PRICE_URL = "pc_price_url"
     private const val KEY_NAME_URL = "pc_name_url"
 
-    // Cổng API mở chính thức của TLI Companion & dữ liệu tên vật phẩm chuẩn từ TITrack SS14
-    val DEFAULT_PRICE_URL = "https://tlicompanion.com"
-    val ALT_COMPANION_URL = "https://tlicompanion.com"
-    val FALLBACK_GITHUB_URL = "https://githubusercontent.com"
-    val DEFAULT_NAME_URL = "https://githubusercontent.com"
+        // Nguồn giá cộng đồng mở từ ETor (SS14) + dự phòng tự động dò mùa
+    val DEFAULT_PRICE_URL = "https://etor-beta.710421059.xyz/etor-api/api/prices-snapshot/1601"
+    val ALT_PRICE_URL = "https://etor-beta.710421059.xyz/etor-api/api/prices-snapshot/1601"
+    val DEFAULT_NAME_URL = "https://raw.githubusercontent.com/Apheliops/TLI-Blessing/main/items.json"
 
     private var itemList: List<ItemInfo> = emptyList()
     private val mutablePriceMap = mutableMapOf<String, Double>()
@@ -86,20 +85,23 @@ object PriceRepository {
         saveInternalPrices()
     }
 
-    private fun fetchUrlText(urlStr: String): String {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 10000
-            readTimeout = 10000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Android) TLI-Tracker/1.0")
-            setRequestProperty("Accept", "application/json, text/plain, */*")
-        }
-        val code = conn.responseCode
-        if (code !in 200..299) {
-            throw Exception("HTTP $code")
-        }
-        return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        private fun fetchUrlText(urlStr: String): String {
+    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 12000
+        readTimeout = 15000
+        instanceFollowRedirects = true // Bật lại chuyển hướng cho GitHub CDN
+        setRequestProperty("Accept", "application/json, text/plain, */*")
+        setRequestProperty("User-Agent", "Mozilla/5.0 (Android 12; Mobile)")
     }
+    val code = conn.responseCode
+    if (code !in 200..299) {
+        throw Exception("HTTP $code")
+    }
+    return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+}
+
+
 
     private fun extractPriceFromObject(obj: com.google.gson.JsonObject): Double {
         val keys = listOf("price", "price_fe", "fe", "unitPrice", "unit_price", "median", "avg", "value")
@@ -210,6 +212,41 @@ object PriceRepository {
         } catch (e: Exception) {
             errors.add("Tên đồ: ${e.message}")
         }
+
+            suspend fun syncPricesFromNetwork(context: Context): String = withContext(Dispatchers.IO) {
+        val baseUrl = "https://etor-beta.710421059.xyz/etor-api/api"
+        try {
+            // Bước 1: Lấy mã mùa thực tế từ season-status
+            val statusJson = fetchUrlText("$baseUrl/player/season-status")
+            val seasonId = extractSeasonId(statusJson)
+                ?: return@withContext "⚠️ Không tìm thấy mã mùa trong: $statusJson"
+
+            // Bước 2: Tải bảng giá theo đúng mã mùa
+            val priceUrl = "$baseUrl/prices-snapshot/$seasonId"
+            val priceJson = fetchUrlText(priceUrl)
+            val parsed = parsePriceJson(priceJson)
+
+            if (parsed.isNotEmpty()) {
+                cachedPrices.putAll(parsed)
+                saveLearnedPrices(context) // Lưu cache xuống Download để dùng offline
+                return@withContext "✅ Đồng bộ thành công ${parsed.size} món (Mùa $seasonId)"
+            } else {
+                return@withContext "⚠️ Mùa $seasonId trả về dữ liệu trống"
+            }
+        } catch (e: Exception) {
+            return@withContext "❌ Lỗi kết nối ETor: ${e.message}"
+        }
+    }
+
+        private fun extractSeasonId(jsonText: String): String? {
+        // Ưu tiên lấy chính xác trường "currentSeasonId" (ví dụ: "1601")
+        val primaryRegex = Regex("""\"currentSeasonId\"\s*:\s*\"?(\d+)\"?""")
+        primaryRegex.find(jsonText)?.groupValues?.get(1)?.let { return it }
+
+        // Dự phòng nếu tên trường thay đổi
+        val fallbackRegex = Regex("""\"(?:seasonId|season|id)\"\s*:\s*\"?(\d+)\"?""")
+        return fallbackRegex.find(jsonText)?.groupValues?.get(1)
+    }
 
         // 2. Thử lần lượt các nguồn giá của PC (TLI Companion API -> v1 -> GitHub)
         val candidateUrls = listOf(primaryUrl, ALT_COMPANION_URL, FALLBACK_GITHUB_URL).distinct()
