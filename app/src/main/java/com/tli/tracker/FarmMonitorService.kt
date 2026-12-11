@@ -1,5 +1,6 @@
 package com.tli.tracker
 
+import android.annotation.SuppressLint
 import android.app.*
 import android.content.ComponentName
 import android.content.Context
@@ -21,6 +22,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import kotlinx.coroutines.*
 import rikka.shizuku.Shizuku
+import kotlin.math.abs
 
 class FarmMonitorService : Service() {
     companion object {
@@ -38,6 +40,11 @@ class FarmMonitorService : Service() {
     private var overlayView: View? = null
     private var contentTextView: TextView? = null
     private var isCollapsed = false
+
+    private var isTouchLocked = false
+    private var overlayParams: WindowManager.LayoutParams? = null
+    private var lockView: TextView? = null
+    private var lockParams: WindowManager.LayoutParams? = null
 
     private val tracker = MapTrackerAndExporter { updatedText ->
         mainHandler.post {
@@ -89,14 +96,11 @@ class FarmMonitorService : Service() {
             e.printStackTrace()
         }
     }
-    
-    private var isTouchLocked = false
-    private var overlayParams: WindowManager.LayoutParams? = null
-    private var lockView: TextView? = null
-    private var lockParams: WindowManager.LayoutParams? = null
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun setupFloatingOverlay() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
         val bg = GradientDrawable().apply {
             setColor(Color.parseColor("#B3121212"))
@@ -160,12 +164,11 @@ class FarmMonitorService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 20
-            y = 115 // Nằm ngay bên dưới nút khóa 1 khoảng nhỏ
+            x = prefs.getInt("overlay_x", 20)
+            y = prefs.getInt("overlay_y", 115)
         }
         overlayParams = params
-
-        // Tạo cửa sổ nút Khóa/Mở khóa độc lập ngay phía trên khung Track
+        // Nút Khóa/Mở khóa độc lập, có thể kéo đi bất cứ đâu trên màn hình
         val lockBg = GradientDrawable().apply {
             setColor(Color.parseColor("#CC1E1E1E"))
             cornerRadius = 12f
@@ -179,9 +182,6 @@ class FarmMonitorService : Service() {
             setTypeface(null, Typeface.BOLD)
             background = lockBg
             setPadding(12, 6, 12, 6)
-            setOnClickListener {
-                setOverlayTouchLock(!isTouchLocked)
-            }
         }
         lockView = floatingLockBtn
 
@@ -193,12 +193,56 @@ class FarmMonitorService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 20
-            y = 75
+            x = prefs.getInt("lock_x", 20)
+            y = prefs.getInt("lock_y", 75)
         }
         lockParams = lParams
 
-        // Kéo thả đồng bộ cả nút khóa và khung bảng số liệu khi chưa khóa
+        // Xử lý kéo thả tự do + bấm để khóa/mở khóa cho nút khóa
+        floatingLockBtn.setOnTouchListener(object : View.OnTouchListener {
+            private var initX = 0
+            private var initY = 0
+            private var touchX = 0f
+            private var touchY = 0f
+            private var isDragging = false
+
+            override fun onTouch(v: View?, event: MotionEvent): Boolean {
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        initX = lParams.x
+                        initY = lParams.y
+                        touchX = event.rawX
+                        touchY = event.rawY
+                        isDragging = false
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = (event.rawX - touchX).toInt()
+                        val dy = (event.rawY - touchY).toInt()
+                        if (abs(dx) > 10 || abs(dy) > 10) {
+                            isDragging = true
+                            lParams.x = initX + dx
+                            lParams.y = initY + dy
+                            try {
+                                windowManager?.updateViewLayout(lockView, lParams)
+                            } catch (_: Exception) {}
+                        }
+                        return true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (isDragging) {
+                            prefs.edit().putInt("lock_x", lParams.x).putInt("lock_y", lParams.y).apply()
+                        } else {
+                            setOverlayTouchLock(!isTouchLocked)
+                        }
+                        return true
+                    }
+                }
+                return false
+            }
+        })
+
+        // Kéo thả khung bảng số liệu độc lập khi đang mở khóa
         headerRow.setOnTouchListener(object : View.OnTouchListener {
             private var initX = 0
             private var initY = 0
@@ -216,16 +260,15 @@ class FarmMonitorService : Service() {
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        val newX = initX + (event.rawX - touchX).toInt()
-                        val newY = initY + (event.rawY - touchY).toInt()
-                        params.x = newX
-                        params.y = newY
-                        lParams.x = newX
-                        lParams.y = newY - 40
+                        params.x = initX + (event.rawX - touchX).toInt()
+                        params.y = initY + (event.rawY - touchY).toInt()
                         try {
                             windowManager?.updateViewLayout(overlayView, params)
-                            windowManager?.updateViewLayout(lockView, lParams)
                         } catch (_: Exception) {}
+                        return true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        prefs.edit().putInt("overlay_x", params.x).putInt("overlay_y", params.y).apply()
                         return true
                     }
                 }
@@ -243,13 +286,11 @@ class FarmMonitorService : Service() {
         isTouchLocked = lock
         val params = overlayParams ?: return
         if (lock) {
-            // Bật xuyên thấu cho toàn bộ khung bảng số liệu
             params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             overlayView?.alpha = 0.6f
             lockView?.text = "🔒 Mở khóa"
             lockView?.setTextColor(Color.parseColor("#FF8A65"))
         } else {
-            // Tắt xuyên thấu để kéo thả hoặc bấm Thu gọn
             params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             overlayView?.alpha = 1.0f
             lockView?.text = "🔓 Khóa chạm"
@@ -260,14 +301,14 @@ class FarmMonitorService : Service() {
         } catch (_: Exception) {}
     }
 
-        override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "ACTION_UNLOCK_OVERLAY") {
             setOverlayTouchLock(false)
         }
         return START_STICKY
     }
-        
-        private fun resolveLogPath(): String {
+
+    private fun resolveLogPath(): String {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedPath = prefs.getString(KEY_LOG_PATH, DEFAULT_LOG_PATH) ?: DEFAULT_LOG_PATH
 
@@ -287,6 +328,7 @@ class FarmMonitorService : Service() {
             savedPath
         }
     }
+
     private fun startPollingLog() {
         serviceScope.launch {
             val activeLogPath = resolveLogPath()
@@ -322,7 +364,7 @@ class FarmMonitorService : Service() {
         }
     }
 
-        private fun startForegroundNotification() {
+    private fun startForegroundNotification() {
         val channelId = "tli_farm_channel"
         val channel = NotificationChannel(channelId, "TLI Farm Tracker", NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
