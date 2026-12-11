@@ -5,14 +5,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
-enum class ItemZone(val label: String) {
-    BEACON("Beacon"),
-    COMPASS("Compass"),
-    NETHERREALM("Netherrealm"),
-    DEEPSPACE("Deepspace Netherrealm"),
-    DROP("Drop")
-}
-
 data class MapSummary(
     val mapNumber: Int,
     val costFe: Double,
@@ -27,18 +19,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     companion object {
         const val FE_BASE_ID = "100300"
         const val TAX_MULTIPLIER = 0.875
-
-        fun classifyItem(itemId: String, itemName: String): ItemZone {
-            val idNum = itemId.toLongOrNull() ?: 0L
-            val lower = itemName.lowercase()
-            return when {
-                lower.contains("deepspace") || idNum in 5029L..5035L -> ItemZone.DEEPSPACE
-                lower.contains("netherrealm") || lower.contains("resonance") || idNum in 5020L..5028L -> ItemZone.NETHERREALM
-                lower.contains("compass") || lower.contains("probe") || idNum in 10000L..10999L -> ItemZone.COMPASS
-                lower.contains("beacon") || idNum in 400000L..409999L || idNum in 20100L..20999L -> ItemZone.BEACON
-                else -> ItemZone.DROP
-            }
-        }
     }
 
     private val itemAddOrUpdateRegex = Regex(
@@ -57,16 +37,14 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     )
     private val mapOpenStartRegex = Regex("""ItemChange@ ProtoName=Spv3Open start""", RegexOption.IGNORE_CASE)
     private val mapOpenEndRegex = Regex("""ItemChange@ ProtoName=Spv3Open end""", RegexOption.IGNORE_CASE)
-    
 
-    // Bắt trực tiếp từ dòng +Description [...] của AffixInfos và các đối tượng đặc biệt trong map
-        // Nhận diện cảnh Thành chính / Hideout (YuJinZhiXiBiNanSuo / 01SD) và TẤT CẢ map chiến đấu (kể cả Season S16 OutMap)
+    // Chỉ bắt duy nhất LogLoad: LoadMap: của Unreal Engine để tránh kích hoạt 2 lần
     private val hideoutLoadMapRegex = Regex(
-        """(?:LogLoad:\s*LoadMap:|LoadMapName\s*=).*?(?:/01SD/|BiNanSuo|YuJinZhiXi|Hideout|MainHall|Town|EmberRest)""",
+        """LogLoad:\s*LoadMap:.*?(?:/01SD/|BiNanSuo|YuJinZhiXi|Hideout|MainHall|Town|EmberRest)""",
         RegexOption.IGNORE_CASE
     )
     private val combatLoadMapRegex = Regex(
-        """(?:LogLoad:\s*LoadMap:|LoadMapName\s*=)\s*/Game/Art/(?!Maps/01SD|.*(?:BiNanSuo|YuJinZhiXi|Hideout|InitScene|Login))""",
+        """LogLoad:\s*LoadMap:\s*/Game/Art/(?!Maps/01SD|.*(?:BiNanSuo|YuJinZhiXi|Hideout|InitScene|Login))""",
         RegexOption.IGNORE_CASE
     )
     private val reconnectSceneRegex = Regex(
@@ -75,6 +53,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     )
 
     private var isInCombatMap = false
+    private var combatEnterTimeMs = 0L
     private var isReconnecting = false
     private var isOpeningMapProto = false
 
@@ -111,8 +90,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private var sessionTotalMapSec = 0L
     private var sessionCompletedMaps = 0
 
-    // Chỉ bắt các phụ tố rơi đặc biệt (Rương, Quái rơi Beacon, Quái hiếm ban phước, Tăng SL rơi, May mắn...)
-        private val mapSpecialEventRegex = Regex(
+    private val mapSpecialEventRegex = Regex(
         """(?:\+Description\s*\[|EMapTreasureChest|UI_S16_(?:Red|Color)_Chest)[^\r\n]*""",
         RegexOption.IGNORE_CASE
     )
@@ -132,18 +110,12 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         "Blessed" to "✨ Quái Hiếm Ban Phước",
         "Possessed" to "👻 Quái Bị Ám",
         "Rare Monster" to "👾 Tăng Quái Hiếm",
-        "Magic Monster" to "💠 Tăng Quái Xanh",
-        "Pack Size" to "👥 Tăng Đàn Quái",
         "Drop Quantity" to "📈 Tăng Số Lượng Rơi",
         "Drop Rarity" to "💎 Tăng Độ Hiếm Rơi",
         "replicated" to "♊ Nhân Đôi Rơi Đồ",
-        "duplicate" to "♊ Nhân Đôi Rơi Đồ",
         "Lucky" to "🍀 May Mắn (Lucky)",
         "Beacon" to "🧭 Rơi Beacon",
-        "Compass" to "🧭 Rơi La Bàn",
-        "Flame Elementium" to "🔥 Rơi FE",
-        "Ember" to "💠 Rơi Ember",
-        "Additional" to "➕ Thêm Phần Thưởng"
+        "Compass" to "🧭 Rơi La Bàn"
     )
     private val currentMapSpecials = mutableSetOf<String>()
 
@@ -202,7 +174,8 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
 
     private fun completeCurrentMapIfNeeded(): Boolean {
         currentMapSpecials.clear()
-        if (hasCurrentData()) {
+        // Chỉ chốt map khi đã thực sự ở trong map đánh quái (tránh tạo map ma 12s lúc đang mở cổng ở Hideout)
+        if (isInCombatMap && hasCurrentData()) {
             exportMapToTxt()
             currentMapCount++
             resetCurrentMapData()
@@ -212,8 +185,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         isInCombatMap = false
         return false
     }
-
-    fun processLogChunk(chunk: String) {
+        fun processLogChunk(chunk: String) {
         var changed = false
         val now = System.currentTimeMillis()
 
@@ -225,6 +197,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         chunk.lineSequence().forEach { line ->
             if (line.contains("LogRenderer")) return@forEach
 
+            // Khi mất kết nối / mở lại game -> Giữ nguyên tiến trình map hiện tại, chỉ làm mới bộ đệm slotState
             if (reconnectSceneRegex.containsMatchIn(line)) {
                 isReconnecting = true
                 isIgnoredProto = false
@@ -291,7 +264,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 return@forEach
             }
 
-            // Đánh dấu gói tin mở bản đồ (Spv3Open): mọi món tiêu hao trong khối này là chi phí mở map
             if (mapOpenStartRegex.containsMatchIn(line)) {
                 isOpeningMapProto = true
                 return@forEach
@@ -301,26 +273,22 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 return@forEach
             }
 
-            // Chuyển cảnh chính xác qua LoadMap:
-            // - Về Hideout (/01SD/XZ_YuJinZhiXiBiNanSuo200) -> Kết thúc map ngay lập tức
-            // - Vào Map đánh quái (/04DD/...) -> Bắt đầu map mới (nhưng KHÔNG ngắt khi đi cổng phụ trong cùng map)
-                        // 1. Khi tải cảnh về Hideout (01SD / YuJinZhiXiBiNanSuo200) -> Luôn chốt sổ và reset sạch tiến trình
             if (hideoutLoadMapRegex.containsMatchIn(line)) {
-                isReconnecting = false
-                if (completeCurrentMapIfNeeded()) {
-                    changed = true
+                // Chỉ kết thúc map khi thực sự đã đi trong map đánh quái (isInCombatMap == true)
+                // Nếu mới đăng nhập lại ở Hideout (isReconnecting == true) thì không chốt nhầm
+                if (!isReconnecting && isInCombatMap) {
+                    if (completeCurrentMapIfNeeded()) {
+                        changed = true
+                    }
                 }
+                isReconnecting = false
             } else if (combatLoadMapRegex.containsMatchIn(line)) {
-                // 2. Khi bắt đầu vào bất kỳ map/phó bản OutMap nào từ thành chính -> Đảm bảo khởi tạo map mới sạch sẽ
                 isReconnecting = false
                 if (!isInCombatMap) {
-                    if (mapCostItems.isEmpty() && (rawFeDropped > 0 || lootedItems.isNotEmpty())) {
-                        exportMapToTxt()
-                        currentMapCount++
-                        resetCurrentMapData()
-                    } else if (mapCostItems.isEmpty()) {
+                    if (mapCostItems.isEmpty()) {
                         mapStartTime = System.currentTimeMillis()
                     }
+                    combatEnterTimeMs = System.currentTimeMillis()
                     currentMapSpecials.clear()
                     isInCombatMap = true
                     changed = true
@@ -334,7 +302,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                     }
                 }
             }
-
 
             val addOrUpdateMatch = itemAddOrUpdateRegex.find(line)
             if (addOrUpdateMatch != null) {
@@ -357,12 +324,9 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 }
 
                 if (!isIgnoredProto && !isReconnecting) {
-                    val name = PriceRepository.nameMap[baseId] ?: ""
-                    val zone = classifyItem(baseId, name)
-
                     if (oldNum == null && !isAddEvent) {
-                        // Khi mở map (Spv3Open), kể cả lần đầu gặp vật phẩm cũng tính tiêu hao 1 đơn vị vào Chi phí map
-                        if ((isOpeningMapProto || zone != ItemZone.DROP) && baseId != FE_BASE_ID) {
+                        // Chỉ tính chi phí khi đang ở trong gói mở bản đồ Spv3Open (tránh tính nhầm khi mở túi đồ)
+                        if (isOpeningMapProto && baseId != FE_BASE_ID) {
                             mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + 1
                             changed = true
                         }
@@ -375,7 +339,8 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                         else if (baseId != FE_BASE_ID) lootedItems[baseId] = (lootedItems[baseId] ?: 0) + delta
                         changed = true
                     } else if (delta < 0 && baseId != FE_BASE_ID) {
-                        if (isOpeningMapProto || zone != ItemZone.DROP || pageId != "102") {
+                        // Chỉ trừ vào chi phí map khi tiêu hao trong gói Spv3Open
+                        if (isOpeningMapProto) {
                             mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + (-delta)
                             changed = true
                         }
@@ -395,13 +360,9 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 val slotKey = "${pageId}_${slotId}"
                 val oldNum = slotState[slotKey] ?: 1
 
-                if (!isIgnoredProto && !isReconnecting && oldNum > 0 && baseId != FE_BASE_ID) {
-                    val name = PriceRepository.nameMap[baseId] ?: ""
-                    val zone = classifyItem(baseId, name)
-                    if (isOpeningMapProto || zone != ItemZone.DROP || pageId != "102") {
-                        mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + oldNum
-                        changed = true
-                    }
+                if (!isIgnoredProto && !isReconnecting && oldNum > 0 && baseId != FE_BASE_ID && isOpeningMapProto) {
+                    mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + oldNum
+                    changed = true
                 }
                 slotState.remove(slotKey)
                 if (pageId == "102" && baseId == FE_BASE_ID) {
@@ -410,10 +371,12 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 }
             }
         }
+
         if (changed) {
             onStatsUpdated(getOverlayDisplayText())
         }
     }
+
     private fun hasCurrentData(): Boolean =
         rawFeDropped > 0 || lootedItems.isNotEmpty() || mapCostItems.isNotEmpty()
 
@@ -497,7 +460,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         sb.appendLine("1. CHI PHÍ BẢN ĐỒ (Khoản âm): -${fmt(summary.costFe)} FE")
         mapCostItems.forEach { (id, count) ->
             val name = PriceRepository.nameMap[id] ?: "Vật phẩm #$id"
-            val zone = classifyItem(id, name)
             sb.appendLine("  - [${zone.label}] $name (ID: $id) x$count : -${fmt(PriceRepository.getPrice(id) * count)} FE")
         }
 
@@ -506,7 +468,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         lootedItems.forEach { (id, count) ->
             val name = PriceRepository.nameMap[id] ?: "Vật phẩm #$id"
             val netVal = PriceRepository.getPrice(id) * count * TAX_MULTIPLIER
-            sb.appendLine("  + $name (ID: $id) x$count : ${fmt(netVal)} FE (Sau thuế)")
+            sb.appendLine("  - $name (ID: $id) x$count : -${fmt(PriceRepository.getPrice(id) * count)} FE")
         }
 
         sb.appendLine("--------------------------------------------------")
