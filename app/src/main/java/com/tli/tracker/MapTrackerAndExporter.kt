@@ -38,15 +38,19 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private val portalSceneRegex = Regex(
         """FightUIVisibleMgr@SetFightUIVisible = true, VisibleReason = PortalLevelScene"""
     )
-    private val exitCombatRegex = Regex(
-        """FightUIVisibleMgr@SetFightUIVisible = false"""
-    )
+    // Chỉ chốt map khi thực sự tải cảnh Thành/Hideout (bỏ qua chuyển cổng phụ trong cùng 1 map)
     private val hideoutSceneRegex = Regex(
-        """(?:LevelName|MapName|OpenLevel|SceneName).*?(?:Hideout|Town|MainCity|SafeZone|Hub|EmberRest)""",
+        """(?:LoadMap:|LevelName|MapName|OpenLevel|SceneName).*?(?:Hideout|Town|MainCity|SafeZone|Hub|EmberRest|Sanctuary)""",
+        RegexOption.IGNORE_CASE
+    )
+    // Phát hiện lúc game mở lại / mất kết nối đăng nhập lại
+    private val reconnectSceneRegex = Regex(
+        """(?:Log file open|LoadMap:\s*/Game/HotUpdate/InitScene)""",
         RegexOption.IGNORE_CASE
     )
 
     private var isInCombatMap = false
+    private var isReconnecting = false
 
     private val searchSendRegex = Regex("""Socket SendMessage STT----XchgSearchPrice----SynId\s*=\s*(\d+)""")
     private val searchRecvRegex = Regex("""Socket RecvMessage STT----XchgSearchPrice----SynId\s*=\s*(\d+)""")
@@ -60,6 +64,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private var currentSocketMode = ""
     private var currentSynId = ""
     private var lastLearnedPriceNote = ""
+    private var lastLearnedPriceTimeMs = 0L
 
     private val feSlotAmounts = mutableMapOf<String, Int>()
     private val recvPriceList = mutableListOf<Double>()
@@ -108,22 +113,28 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         sb.appendLine("Túi: $bagStatus | Tốc độ: ${fmt(fePerHour)} FE/h")
         sb.appendLine("Phiên (${sessionCompletedMaps} map): ${if (totalProfitNow >= 0) "+" else ""}${fmt(totalProfitNow)} FE")
 
+        // Tự động xóa thông báo học giá sau đúng 1 giây (1000ms)
         if (lastLearnedPriceNote.isNotEmpty()) {
-            sb.appendLine("📈 $lastLearnedPriceNote")
+            if (System.currentTimeMillis() - lastLearnedPriceTimeMs <= 1000L) {
+                sb.appendLine("📈 $lastLearnedPriceNote")
+            } else {
+                lastLearnedPriceNote = ""
+            }
         }
+
         if (currentMapSpecials.isNotEmpty()) {
             sb.appendLine("★ Map: ${currentMapSpecials.joinToString(", ")}")
         }
         sb.appendLine("====================")
 
+        // Chỉ hiển thị tối đa 2 map gần nhất (1 map vừa đi xong + 1 map đang đi)
         val listToShow = mutableListOf<MapSummary>()
-        listToShow.addAll(completedMapsHistory)
+        completedMapsHistory.lastOrNull()?.let { listToShow.add(it) }
         if (hasCurrentData() || listToShow.isEmpty()) {
-            if (listToShow.size >= 4) listToShow.removeAt(0)
             listToShow.add(liveSummary)
         }
 
-        val recentMaps = listToShow.takeLast(4)
+        val recentMaps = listToShow.takeLast(2)
         recentMaps.forEachIndexed { idx, m ->
             if (idx > 0) sb.appendLine("--------------------")
             val status = if (m.isFinished) "Xong ${m.durationSec}s" else "Đang đi (${m.durationSec}s)"
@@ -137,20 +148,32 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     }
     fun processLogChunk(chunk: String) {
         var changed = false
+        if (lastLearnedPriceNote.isNotEmpty() && System.currentTimeMillis() - lastLearnedPriceTimeMs > 1000L) {
+            lastLearnedPriceNote = ""
+            changed = true
+        }
+
         chunk.lineSequence().forEach { line ->
             if (line.contains("LogRenderer")) return@forEach
+
+            if (reconnectSceneRegex.containsMatchIn(line)) {
+                isReconnecting = true
+                isIgnoredProto = false
+                slotState.clear()
+                return@forEach
+            }
 
             val sendMatch = searchSendRegex.find(line)
             if (sendMatch != null) {
                 currentSocketMode = "SEND"
-                currentSynId = sendMatch.groupValues[1]
+                currentSynId = sendMatch.groupValues.getOrElse(1) { "" }
                 return@forEach
             }
 
             val recvMatch = searchRecvRegex.find(line)
             if (recvMatch != null) {
                 currentSocketMode = "RECV"
-                currentSynId = recvMatch.groupValues[1]
+                currentSynId = recvMatch.groupValues.getOrElse(1) { "" }
                 recvPriceList.clear()
                 recvCountList.clear()
                 return@forEach
@@ -170,22 +193,23 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
             if (currentSocketMode == "SEND" && currentSynId.isNotEmpty()) {
                 val refMatch = referIdRegex.find(line)
                 if (refMatch != null) {
-                    val baseId = refMatch.groupValues[1]
-                    if (baseId != "0" && baseId != FE_BASE_ID) {
+                    val baseId = refMatch.groupValues.getOrElse(1) { "" }
+                    if (baseId.isNotEmpty() && baseId != "0" && baseId != FE_BASE_ID) {
                         pendingSearchSynIds[currentSynId] = baseId
                     }
                 } else if (!pendingSearchSynIds.containsKey(currentSynId)) {
                     val nameMatch = referNameRegex.find(line)
                     if (nameMatch != null) {
-                        val matchedId = PriceRepository.findIdByName(nameMatch.groupValues[1])
+                        val rawName = nameMatch.groupValues.getOrElse(1) { "" }
+                        val matchedId = PriceRepository.findIdByName(rawName)
                         if (matchedId != null && matchedId != FE_BASE_ID) {
                             pendingSearchSynIds[currentSynId] = matchedId
                         }
                     }
                 }
             } else if (currentSocketMode == "RECV" && currentSynId.isNotEmpty()) {
-                unitPriceEntryRegex.find(line)?.groupValues?.get(1)?.toDoubleOrNull()?.let { recvPriceList.add(it) }
-                countEntryRegex.find(line)?.groupValues?.get(1)?.toIntOrNull()?.let { recvCountList.add(it) }
+                unitPriceEntryRegex.find(line)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { recvPriceList.add(it) }
+                countEntryRegex.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { recvCountList.add(it) }
             }
 
             if (protoStartRegex.containsMatchIn(line)) {
@@ -197,7 +221,8 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 return@forEach
             }
 
-            if (hideoutSceneRegex.containsMatchIn(line) || (isInCombatMap && exitCombatRegex.containsMatchIn(line))) {
+            if (hideoutSceneRegex.containsMatchIn(line)) {
+                isReconnecting = false
                 if (isInCombatMap && hasCurrentData()) {
                     exportMapToTxt()
                     currentMapCount++
@@ -207,8 +232,11 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 isInCombatMap = false
                 changed = true
             } else if (portalSceneRegex.containsMatchIn(line)) {
+                isReconnecting = false
                 if (!isInCombatMap) {
-                    mapStartTime = System.currentTimeMillis()
+                    if (mapCostItems.isEmpty()) {
+                        mapStartTime = System.currentTimeMillis()
+                    }
                     isInCombatMap = true
                     changed = true
                 }
@@ -223,10 +251,10 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
             }
             val addOrUpdateMatch = itemAddOrUpdateRegex.find(line)
             if (addOrUpdateMatch != null) {
-                val baseId = addOrUpdateMatch.groupValues[1]
-                val newBagNum = addOrUpdateMatch.groupValues[2].toIntOrNull() ?: 0
-                val pageId = addOrUpdateMatch.groupValues[3]
-                val slotId = addOrUpdateMatch.groupValues[4]
+                val baseId = addOrUpdateMatch.groupValues.getOrElse(1) { "" }
+                val newBagNum = addOrUpdateMatch.groupValues.getOrElse(2) { "0" }.toIntOrNull() ?: 0
+                val pageId = addOrUpdateMatch.groupValues.getOrElse(3) { "" }
+                val slotId = addOrUpdateMatch.groupValues.getOrElse(4) { "" }
 
                 val slotKey = "${pageId}_${slotId}"
                 val isAddEvent = line.contains("ItemChange@ Add")
@@ -238,7 +266,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                     changed = true
                 }
 
-                if (pageId == "102" && !isIgnoredProto) {
+                if (pageId == "102" && !isIgnoredProto && !isReconnecting) {
                     if (oldNum == null && !isAddEvent) return@forEach
                     val delta = newBagNum - (oldNum ?: 0)
                     if (delta > 0) {
@@ -254,13 +282,13 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
 
             val delMatch = itemDelRegex.find(line)
             if (delMatch != null) {
-                val baseId = delMatch.groupValues[1]
-                val pageId = delMatch.groupValues[2]
-                val slotId = delMatch.groupValues[3]
+                val baseId = delMatch.groupValues.getOrElse(1) { "" }
+                val pageId = delMatch.groupValues.getOrElse(2) { "" }
+                val slotId = delMatch.groupValues.getOrElse(3) { "" }
                 val slotKey = "${pageId}_${slotId}"
-                val oldNum = slotState[slotKey] ?: 0
+                val oldNum = slotState[slotKey] ?: 1
 
-                if (pageId == "102" && !isIgnoredProto && oldNum > 0) {
+                if (pageId == "102" && !isIgnoredProto && !isReconnecting && oldNum > 0) {
                     mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + oldNum
                     changed = true
                 }
@@ -326,6 +354,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
             PriceRepository.updatePriceFromMarket(targetBaseId, bestEntry.key)
             val itemName = PriceRepository.nameMap[targetBaseId] ?: "#$targetBaseId"
             lastLearnedPriceNote = "$itemName = ${fmt(bestEntry.key)} FE"
+            lastLearnedPriceTimeMs = System.currentTimeMillis()
             return true
         }
         return false
@@ -356,7 +385,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         sessionTotalProfitFe += summary.netProfitFe
         sessionTotalMapSec += summary.durationSec
         sessionCompletedMaps++
-        if (completedMapsHistory.size >= 3) {
+        if (completedMapsHistory.size >= 1) {
             completedMapsHistory.removeFirst()
         }
         completedMapsHistory.addLast(summary)
