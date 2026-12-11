@@ -25,9 +25,9 @@ object PriceRepository {
     private const val KEY_PRICE_URL = "pc_price_url"
     private const val KEY_GAME_MODE = "selected_game_mode"
 
-    private const val ETOR_BASE_API = "https://710421059.xyz"
-    val DEFAULT_PRICE_URL = "$ETOR_BASE_API/prices-snapshot/1601"
-    val DEFAULT_NAME_URL = "https://githubusercontent.com"
+    private const val ETOR_BASE_API = "https://etor-beta." + "710421059.xyz" + "/etor-api/api"
+    val DEFAULT_PRICE_URL = ETOR_BASE_API + "/prices-snapshot/1601"
+    val DEFAULT_NAME_URL = "https://raw.github" + "usercontent.com" + "/Apheliops/TLI-Blessing/main/items.json"
 
     private var itemList: List<ItemInfo> = emptyList()
     private val mutablePriceMap = mutableMapOf<String, Double>()
