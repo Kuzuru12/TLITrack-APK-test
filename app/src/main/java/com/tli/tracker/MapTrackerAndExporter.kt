@@ -400,7 +400,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                     changed = true
                 }
             }
-
+        }
         if (changed) {
             onStatsUpdated(getOverlayDisplayText())
         }
@@ -466,18 +466,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         rawFeDropped = 0
         lootedItems.clear()
         currentMapSpecials.clear()
-    }
-
-    fun finishSessionAndExport() {
-        if (hasCurrentData()) {
-            exportMapToTxt()
-            currentMapCount++
-            resetCurrentMapData()
-        }
-        currentMapSpecials.clear()
-        isInCombatMap = false
-        leftCombatUiPending = false
-        onStatsUpdated(getOverlayDisplayText())
     }
 
     fun exportMapToTxt() {
