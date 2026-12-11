@@ -351,7 +351,9 @@ class FarmMonitorService : Service() {
                         if (res != null && res.size >= 2) {
                             val newText = res[0]
                             val newOffset = res[1].toLongOrNull() ?: lastOffset
-                            if (newText.isNotEmpty()) tracker.processLogChunk(newText)
+                            if (newText.isNotEmpty())
+                            tracker.processLogChunk(newText)
+                            tracker.onTick()
                             lastOffset = newOffset
                         }
                     }
