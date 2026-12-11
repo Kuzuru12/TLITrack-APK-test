@@ -90,6 +90,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private var sessionTotalMapSec = 0L
     private var sessionCompletedMaps = 0
         // Chỉ bắt các phụ tố rơi ngẫu nhiên đặc biệt (loại bỏ hoàn toàn mô tả mặc định của map)
+        // Chỉ bắt các phụ tố rơi ngẫu nhiên đặc biệt (loại bỏ Tarot, Shrine, buff 100%/200% cố định)
     private val mapSpecialEventRegex = Regex(
         """(?:\+Description\s*\[|EMapTreasureChest|UI_S16_(?:Red|Color)_Chest)[^\r\n]*""",
         RegexOption.IGNORE_CASE
@@ -97,26 +98,21 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private val specialKeywordLabels = listOf(
         "UI_S16_Color_Chest" to "🌈 Rương Cầu Vồng",
         "UI_S16_Red_Chest" to "🟥 Rương Đỏ",
-        "Shrine of Agony" to "⛩️ Shrine of Agony",
-        "Shrine of Greed" to "⛩️ Shrine of Greed",
-        "Shrine" to "⛩️ Điện Thờ (Shrine)",
-        "Mystery Chest" to "🎁 Mystery Chests",
-        "Traveler Chest" to "🧳 Rương Lữ Khách",
-        "Plane Watcher Chest" to "👁️ Rương Watcher",
         "EMapTreasureChest" to "🎁 Rương Kho Báu",
-        "Treasure Chest" to "🎁 Rương Kho Báu",
-        "Treasure Goblin" to "💰 Quái Kho Báu",
-        "War Disciple" to "⚔️ War Disciples",
-        "Blessed" to "✨ Quái Hiếm Ban Phước",
-        "Possessed" to "👻 Quái Bị Ám",
-        "Rare Monster" to "👾 Tăng Quái Hiếm",
-        "Drop Quantity" to "📈 Tăng Số Lượng Rơi",
-        "Drop Rarity" to "💎 Tăng Độ Hiếm Rơi",
-        "replicated" to "♊ Nhân Đôi Rơi Đồ",
-        "Lucky" to "🍀 May Mắn (Lucky)",
-        "Beacon" to "🧭 Rơi Beacon",
-        "Compass" to "🧭 Rơi La Bàn"
+        "Mystery Chests" to "🎁 Mystery Chests",
+        "Magic Treasure Sentries" to "💰 Quái Xanh Kho Báu",
+        "Treasure Goblin" to "💰 Quái Kho Báu (Goblin)",
+        "Treasure Monster" to "💰 Quái Kho Báu",
+        "blessed Rare monsters" to "✨ Quái Hiếm Ban Phước",
+        "Ultimate Ember" to "🔥 Rơi Ultimate Ember",
+        "additional Compass" to "🧭 +36% Boss Rơi La Bàn",
+        "Priceless" to "💎 +50% Đồ Priceless",
+        "Vorax-infected monsters to appear" to "👾 +20-40% Quái Vorax",
+        "Boss Whisper" to "🔥 +50% Quái Boss Whisper",
+        "Rift Portal" to "🌀 Cổng Rift Hiếm",
+        "Beacon" to "🧭 Rơi Beacon"
     )
+
 
     private val currentMapSpecials = mutableSetOf<String>()
 
