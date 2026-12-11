@@ -100,7 +100,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private var rawFeDropped = 0
     private val lootedItems = mutableMapOf<String, Int>()
 
-    private val completedMapsHistory = ArrayDeque<MapSummary>()
+    private val completedMapsHistory = java.util.ArrayDeque<MapSummary>()
     private var sessionTotalProfitFe = 0.0
     private var sessionTotalMapSec = 0L
     private var sessionCompletedMaps = 0
