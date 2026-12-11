@@ -72,8 +72,7 @@ object PriceRepository {
     private fun loadBundledAssetNames(context: Context) {
         try {
             val raw = context.assets.open("items.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val sType = object : TypeToken<Map<String, String>>() {}.type
-            gson.fromJson<Map<String, String>>(raw, sType)?.let { mutableNameMap.putAll(it) }
+            parseNameJsonText(raw)
         } catch (_: Exception) {}
     }
 
@@ -115,6 +114,10 @@ object PriceRepository {
         refreshItemList()
         saveInternalPrices()
     }
+    private fun cleanBomAndTrim(raw: String): String {
+        return raw.removePrefix("\uFEFF").trim()
+    }
+
     private fun fetchUrlText(urlStr: String): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -128,12 +131,12 @@ object PriceRepository {
         if (code !in 200..299) {
             throw Exception("HTTP $code")
         }
-        return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        return cleanBomAndTrim(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
     }
 
     private fun extractSeasonPrefix(jsonText: String): String {
         val primaryRegex = Regex("""\"currentSeasonId\"\s*:\s*\"?(\d+)\"?""")
-        val fullId = primaryRegex.find(jsonText)?.groupValues?.get(1) ?: "1601"
+        val fullId = primaryRegex.find(jsonText)?.groupValues?.getOrNull(1) ?: "1601"
         return if (fullId.length >= 2) fullId.dropLast(2) else "16"
     }
 
@@ -173,6 +176,34 @@ object PriceRepository {
         return null
     }
 
+    private fun parseNameJsonText(rawText: String): Int {
+        var added = 0
+        val cleaned = cleanBomAndTrim(rawText)
+        if (!cleaned.startsWith("{") && !cleaned.startsWith("[")) return 0
+        val root = JsonParser.parseString(cleaned)
+        if (root.isJsonObject) {
+            val obj = root.asJsonObject
+            if (obj.has("items") && obj.get("items").isJsonArray) {
+                for (el in obj.getAsJsonArray("items")) {
+                    if (!el.isJsonObject) continue
+                    val item = el.asJsonObject
+                    val id = extractIdFromObject(item) ?: continue
+                    val name = extractNameFromObject(item)
+                    if (!name.isNullOrBlank()) { mutableNameMap[id] = name; added++ }
+                }
+            } else {
+                for ((id, v) in obj.entrySet()) {
+                    if (v.isJsonPrimitive && v.asJsonPrimitive.isString && v.asString.isNotBlank()) {
+                        mutableNameMap[id] = v.asString; added++
+                    }
+                }
+            }
+        } else if (root.isJsonArray) {
+            added += parseElementRecursive(root)
+        }
+        return added
+    }
+
     private fun parseElementRecursive(el: JsonElement): Int {
         var count = 0
         if (el.isJsonArray) {
@@ -208,25 +239,34 @@ object PriceRepository {
     }
 
     private fun parseAndMergePriceJson(rawJson: String): Int {
-        val trimmed = rawJson.trim()
+        val trimmed = cleanBomAndTrim(rawJson)
         if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return 0
         return parseElementRecursive(JsonParser.parseString(trimmed))
     }
     suspend fun syncFromPCShare(): Pair<Boolean, Int> = withContext(Dispatchers.IO) {
         importFromDownloadFolder()
         val mode = getGameMode()
+        val errors = mutableListOf<String>()
+
+        // 1. Tải danh sách tên vật phẩm từ GitHub
+        try {
+            val nameJson = fetchUrlText(DEFAULT_NAME_URL)
+            parseNameJsonText(nameJson)
+        } catch (e: Exception) {
+            errors.add("Tên đồ: ${e.message}")
+        }
 
         if (mode == GameMode.SSF) {
             lastSyncDebugInfo = "Chế độ SSF: Dùng giá nội bộ (${mutablePriceMap.size} món)"
             mutablePriceMap["100300"] = 1.0
             mutableNameMap["100300"] = "Flame Elementium"
             refreshItemList()
+            saveInternalPrices()
             return@withContext Pair(true, mutablePriceMap.size)
         }
 
-        val errors = mutableListOf<String>()
+        // 2. Đồng bộ giá ETor theo chế độ Normal (01) hoặc Hardcore (31)
         var updatedCount = 0
-
         try {
             val statusJson = fetchUrlText("$ETOR_BASE_API/player/season-status")
             val prefix = extractSeasonPrefix(statusJson)
@@ -269,12 +309,9 @@ object PriceRepository {
             val downloadDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             val externalPriceFile = File(downloadDir, "TLI_Prices.json")
             val externalNameFile = File(downloadDir, "TLI_Items.json")
-            val stringType = object : TypeToken<Map<String, String>>() {}.type
 
-            if (externalNameFile.exists()) {
-                gson.fromJson<Map<String, String>>(externalNameFile.readText(Charsets.UTF_8), stringType)?.let {
-                    mutableNameMap.putAll(it); imported = true
-                }
+            if (externalNameFile.exists() && parseNameJsonText(externalNameFile.readText(Charsets.UTF_8)) > 0) {
+                imported = true
             }
             if (externalPriceFile.exists() && parseAndMergePriceJson(externalPriceFile.readText(Charsets.UTF_8)) > 0) {
                 imported = true
@@ -292,22 +329,21 @@ object PriceRepository {
         var count = 0
         try {
             val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: return 0
-            val trimmed = raw.trim()
+            val trimmed = cleanBomAndTrim(raw)
             if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
                 count += parseAndMergePriceJson(trimmed)
-                val root = JsonParser.parseString(trimmed)
-                if (root.isJsonObject) {
-                    for ((id, v) in root.asJsonObject.entrySet()) {
-                        if (v.isJsonPrimitive && v.asJsonPrimitive.isString) {
-                            mutableNameMap[id] = v.asString; count++
-                        }
-                    }
-                }
+                count += parseNameJsonText(trimmed)
             } else {
-                raw.lineSequence().forEach { line ->
-                    val parts = line.split("=", limit = 2)
-                    if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
-                        mutableNameMap[parts[0].trim()] = parts[1].trim(); count++
+                trimmed.lineSequence().forEach { line ->
+                    val cleanLine = cleanBomAndTrim(line)
+                    val parts = cleanLine.split("=", limit = 2)
+                    if (parts.size == 2) {
+                        val k = parts.first().trim()
+                        val v = parts.last().trim()
+                        if (k.isNotEmpty() && v.isNotEmpty()) {
+                            mutableNameMap[k] = v
+                            count++
+                        }
                     }
                 }
             }
@@ -324,11 +360,11 @@ object PriceRepository {
         try {
             getPriceFileForCurrentMode()?.takeIf { it.exists() }?.let { f ->
                 val dType = object : TypeToken<Map<String, Double>>() {}.type
-                gson.fromJson<Map<String, Double>>(f.readText(Charsets.UTF_8), dType)?.let { mutablePriceMap.putAll(it) }
+                gson.fromJson<Map<String, Double>>(cleanBomAndTrim(f.readText(Charsets.UTF_8)), dType)?.let { mutablePriceMap.putAll(it) }
             }
             localNameFile?.takeIf { it.exists() }?.let { f ->
                 val sType = object : TypeToken<Map<String, String>>() {}.type
-                gson.fromJson<Map<String, String>>(f.readText(Charsets.UTF_8), sType)?.let { mutableNameMap.putAll(it) }
+                gson.fromJson<Map<String, String>>(cleanBomAndTrim(f.readText(Charsets.UTF_8)), sType)?.let { mutableNameMap.putAll(it) }
             }
         } catch (_: Exception) {}
     }
