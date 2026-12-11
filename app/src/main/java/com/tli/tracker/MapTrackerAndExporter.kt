@@ -35,15 +35,16 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         """ItemChange@ ProtoName=(MoveWareHouseItems|Xchg\w*|Booth\w*|Mail\w*) end""",
         RegexOption.IGNORE_CASE
     )
-    private val portalSceneRegex = Regex(
+    private val fightUiVisibleTrueRegex = Regex(
         """FightUIVisibleMgr@SetFightUIVisible = true, VisibleReason = PortalLevelScene"""
     )
-    // Chỉ chốt map khi thực sự tải cảnh Thành/Hideout (bỏ qua chuyển cổng phụ trong cùng 1 map)
+    private val fightUiVisibleFalseRegex = Regex(
+        """FightUIVisibleMgr@SetFightUIVisible = false"""
+    )
     private val hideoutSceneRegex = Regex(
-        """(?:LoadMap:|LevelName|MapName|OpenLevel|SceneName).*?(?:Hideout|Town|MainCity|SafeZone|Hub|EmberRest|Sanctuary)""",
+        """(?:LoadMap:|OpenLevel|SeamlessTravel|CurrentMap|MapName|LevelName|SceneName).*?(?:Hideout|MainHall|PlayerHouse|Home|Town|MainCity|SafeZone|Hub|EmberRest|Sanctuary|Shelter)""",
         RegexOption.IGNORE_CASE
     )
-    // Phát hiện lúc game mở lại / mất kết nối đăng nhập lại
     private val reconnectSceneRegex = Regex(
         """(?:Log file open|LoadMap:\s*/Game/HotUpdate/InitScene)""",
         RegexOption.IGNORE_CASE
@@ -51,6 +52,8 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
 
     private var isInCombatMap = false
     private var isReconnecting = false
+    private var leftCombatUiPending = false
+    private var pendingLeaveTimeMs = 0L
 
     private val searchSendRegex = Regex("""Socket SendMessage STT----XchgSearchPrice----SynId\s*=\s*(\d+)""")
     private val searchRecvRegex = Regex("""Socket RecvMessage STT----XchgSearchPrice----SynId\s*=\s*(\d+)""")
@@ -91,14 +94,13 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     )
     private val specialKeywordLabels = listOf(
         "Treasure" to "💰 Quái Kho Báu",
-        "Goblin" to "💰 Quái Kho Báu",
+        "Goblin" to "💰 Quái Gonlin Kho Báu",
         "Wandering" to "👻 Quái Lang Thang",
         "Divine" to "✨ Sự Kiện Thần Linh",
         "Tartarus" to "🌀 Sự Kiện Tartarus",
         "Boss" to "👑 Tăng Rơi Boss"
     )
     private val currentMapSpecials = mutableSetOf<String>()
-
     fun getOverlayDisplayText(): String {
         val sb = StringBuilder()
 
@@ -113,7 +115,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         sb.appendLine("Túi: $bagStatus | Tốc độ: ${fmt(fePerHour)} FE/h")
         sb.appendLine("Phiên (${sessionCompletedMaps} map): ${if (totalProfitNow >= 0) "+" else ""}${fmt(totalProfitNow)} FE")
 
-        // Tự động xóa thông báo học giá sau đúng 1 giây (1000ms)
         if (lastLearnedPriceNote.isNotEmpty()) {
             if (System.currentTimeMillis() - lastLearnedPriceTimeMs <= 1000L) {
                 sb.appendLine("📈 $lastLearnedPriceNote")
@@ -127,7 +128,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         }
         sb.appendLine("====================")
 
-        // Chỉ hiển thị tối đa 2 map gần nhất (1 map vừa đi xong + 1 map đang đi)
         val listToShow = mutableListOf<MapSummary>()
         completedMapsHistory.lastOrNull()?.let { listToShow.add(it) }
         if (hasCurrentData() || listToShow.isEmpty()) {
@@ -146,11 +146,33 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         }
         return sb.toString()
     }
+
+    private fun completeCurrentMapIfNeeded(): Boolean {
+        leftCombatUiPending = false
+        if (isInCombatMap && hasCurrentData()) {
+            exportMapToTxt()
+            currentMapCount++
+            resetCurrentMapData()
+            currentMapSpecials.clear()
+            isInCombatMap = false
+            return true
+        }
+        isInCombatMap = false
+        return false
+    }
     fun processLogChunk(chunk: String) {
         var changed = false
-        if (lastLearnedPriceNote.isNotEmpty() && System.currentTimeMillis() - lastLearnedPriceTimeMs > 1000L) {
+        val now = System.currentTimeMillis()
+
+        if (lastLearnedPriceNote.isNotEmpty() && now - lastLearnedPriceTimeMs > 1000L) {
             lastLearnedPriceNote = ""
             changed = true
+        }
+
+        if (leftCombatUiPending && !isReconnecting && (now - pendingLeaveTimeMs > 6000L)) {
+            if (completeCurrentMapIfNeeded()) {
+                changed = true
+            }
         }
 
         chunk.lineSequence().forEach { line ->
@@ -158,6 +180,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
 
             if (reconnectSceneRegex.containsMatchIn(line)) {
                 isReconnecting = true
+                leftCombatUiPending = false
                 isIgnoredProto = false
                 slotState.clear()
                 return@forEach
@@ -223,16 +246,17 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
 
             if (hideoutSceneRegex.containsMatchIn(line)) {
                 isReconnecting = false
-                if (isInCombatMap && hasCurrentData()) {
-                    exportMapToTxt()
-                    currentMapCount++
-                    resetCurrentMapData()
-                    currentMapSpecials.clear()
+                if (completeCurrentMapIfNeeded()) {
+                    changed = true
                 }
-                isInCombatMap = false
-                changed = true
-            } else if (portalSceneRegex.containsMatchIn(line)) {
+            } else if (fightUiVisibleFalseRegex.containsMatchIn(line)) {
+                if (isInCombatMap && !isReconnecting) {
+                    leftCombatUiPending = true
+                    pendingLeaveTimeMs = System.currentTimeMillis()
+                }
+            } else if (fightUiVisibleTrueRegex.containsMatchIn(line)) {
                 isReconnecting = false
+                leftCombatUiPending = false
                 if (!isInCombatMap) {
                     if (mapCostItems.isEmpty()) {
                         mapStartTime = System.currentTimeMillis()
@@ -375,6 +399,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
             currentMapSpecials.clear()
         }
         isInCombatMap = false
+        leftCombatUiPending = false
         onStatsUpdated(getOverlayDisplayText())
     }
 
