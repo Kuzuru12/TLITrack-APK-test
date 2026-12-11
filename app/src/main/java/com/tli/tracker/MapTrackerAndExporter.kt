@@ -35,6 +35,14 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         """ItemChange@ ProtoName=(MoveWareHouseItems|Xchg\w*|Booth\w*|Mail\w*) end""",
         RegexOption.IGNORE_CASE
     )
+    private val protoStartEquipRegex = Regex(
+        """ItemChange@ ProtoName=(MoveWareHouseItems|Xchg\w*|Booth\w*|Mail\w*|Equip\w*|UnEquip\w*|PutOn\w*|TakeOff\w*|Destiny\w*|Fate\w*) start""",
+        RegexOption.IGNORE_CASE
+    )
+    private val protoEndEquipRegex = Regex(
+        """ItemChange@ ProtoName=(MoveWareHouseItems|Xchg\w*|Booth\w*|Mail\w*|Equip\w*|UnEquip\w*|PutOn\w*|TakeOff\w*|Destiny\w*|Fate\w*) end""",
+        RegexOption.IGNORE_CASE
+    )
     private val mapOpenStartRegex = Regex("""ItemChange@ ProtoName=Spv3Open start""", RegexOption.IGNORE_CASE)
     private val mapOpenEndRegex = Regex("""ItemChange@ ProtoName=Spv3Open end""", RegexOption.IGNORE_CASE)
 
@@ -316,7 +324,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 val slotId = addOrUpdateMatch.groupValues.getOrElse(4) { "" }
 
                 val pageNum = pageId.toIntOrNull() ?: 0
-                if (pageNum !in 102..110) return@forEach
+                if (pageNum !in 100..110) return@forEach
 
                 val slotKey = "${pageId}_${slotId}"
                 val isAddEvent = line.contains("ItemChange@ Add")
@@ -360,7 +368,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 val slotId = delMatch.groupValues.getOrElse(3) { "" }
 
                 val pageNum = pageId.toIntOrNull() ?: 0
-                if (pageNum !in 102..110) return@forEach
+                if (pageNum !in 100..110) return@forEach
 
                 val slotKey = "${pageId}_${slotId}"
                 val oldNum = slotState[slotKey] ?: 1
