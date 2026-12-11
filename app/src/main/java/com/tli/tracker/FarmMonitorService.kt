@@ -138,7 +138,7 @@ class FarmMonitorService : Service() {
             setTextColor(Color.WHITE)
             textSize = 10f
             setPadding(0, 6, 0, 0)
-            maxLines = 12
+            maxLines = 15
         }
         contentTextView = bodyText
 
@@ -351,8 +351,9 @@ class FarmMonitorService : Service() {
                         if (res != null && res.size >= 2) {
                             val newText = res[0]
                             val newOffset = res[1].toLongOrNull() ?: lastOffset
-                            if (newText.isNotEmpty())
+                            if (newText.isNotEmpty()){
                             tracker.processLogChunk(newText)
+                            }
                             tracker.onTick()
                             lastOffset = newOffset
                         }
