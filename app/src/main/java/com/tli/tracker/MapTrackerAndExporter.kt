@@ -110,38 +110,90 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private var sessionCompletedMaps = 0
 
     // Bắt trực tiếp từ dòng +Description [...] của AffixInfos và các đối tượng đặc biệt trong map
-    private val mapSpecialEventRegex = Regex(
-        """(?:\+Description\s*\[|EMapTreasureChest|Play_Obj_Portal_S|LevelEvent|DungeonMechanic|SpawnPlay)[^\r\n]*""",
+        // Nhận diện cảnh Thành chính / Hideout (YuJinZhiXiBiNanSuo / 01SD) và TẤT CẢ map chiến đấu (kể cả Season S16 OutMap)
+    private val hideoutLoadMapRegex = Regex(
+        """(?:LogLoad:\s*LoadMap:|LoadMapName\s*=).*?(?:/01SD/|BiNanSuo|YuJinZhiXi|Hideout|MainHall|Town|EmberRest)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val combatLoadMapRegex = Regex(
+        """(?:LogLoad:\s*LoadMap:|LoadMapName\s*=)\s*/Game/Art/(?!Maps/01SD|.*(?:BiNanSuo|YuJinZhiXi|Hideout|InitScene|Login))""",
+        RegexOption.IGNORE_CASE
+    )
+    private val reconnectSceneRegex = Regex(
+        """(?:Log file open|LoadMap:\s*/Game/HotUpdate/InitScene)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private var isInCombatMap = false
+    private var isReconnecting = false
+    private var isOpeningMapProto = false
+
+    private val searchSendRegex = Regex("""Socket SendMessage STT----XchgSearchPrice----SynId\s*=\s*(\d+)""")
+    private val searchRecvRegex = Regex("""Socket RecvMessage STT----XchgSearchPrice----SynId\s*=\s*(\d+)""")
+    private val socketEndRegex = Regex("""Socket (?:SendMessage|RecvMessage) End----""")
+    private val referIdRegex = Regex("""\+(?:refer|itemId|baseId|cfgId)(?:\+\d+)?\s*\[(\d+)\]""")
+    private val referNameRegex = Regex("""\+name(?:\+\d+)?\s*\[([^\]]+)\]""")
+    private val unitPriceEntryRegex = Regex("""\+unitPrices\+\d+\s*\[(\d+(?:\.\d+)?)\]""")
+    private val countEntryRegex = Regex("""\+(?:counts|nums|amounts)\+\d+\s*\[(\d+)\]""")
+
+    private val pendingSearchSynIds = mutableMapOf<String, String>()
+    private var currentSocketMode = ""
+    private var currentSynId = ""
+    private var lastLearnedPriceNote = ""
+    private var lastLearnedPriceTimeMs = 0L
+
+    private val feSlotAmounts = mutableMapOf<String, Int>()
+    private val recvPriceList = mutableListOf<Double>()
+    private val recvCountList = mutableListOf<Int>()
+
+    private val slotState = mutableMapOf<String, Int>()
+    private var isIgnoredProto = false
+
+    private var currentMapCount = 1
+    private var mapStartTime = System.currentTimeMillis()
+
+    private val mapCostItems = mutableMapOf<String, Int>()
+    private var rawFeDropped = 0
+    private val lootedItems = mutableMapOf<String, Int>()
+
+    private val completedMapsHistory = java.util.ArrayDeque<MapSummary>()
+    private var sessionTotalProfitFe = 0.0
+    private var sessionTotalMapSec = 0L
+    private var sessionCompletedMaps = 0
+
+    // Chỉ bắt các phụ tố rơi đặc biệt (Rương, Quái rơi Beacon, Quái hiếm ban phước, Tăng SL rơi, May mắn...)
+        private val mapSpecialEventRegex = Regex(
+        """(?:\+Description\s*\[|EMapTreasureChest|UI_S16_(?:Red|Color)_Chest)[^\r\n]*""",
         RegexOption.IGNORE_CASE
     )
     private val specialKeywordLabels = listOf(
-        "Goddess of Hunting" to "🏹 Nữ Thần Săn Bắn",
-        "God of War" to "⚔️ Chiến Thần",
-        "God of Might" to "💪 Thần Sức Mạnh",
-        "Goddess of Knowledge" to "📘 Nữ Thần Tri Thức",
-        "Goddess of Deception" to "🎭 Nữ Thần Lừa Dối",
-        "God of Machines" to "⚙️ Thần Cỗ Máy",
+        "UI_S16_Color_Chest" to "🌈 Rương Cầu Vồng",
+        "UI_S16_Red_Chest" to "🟥 Rương Đỏ",
         "Shrine of Agony" to "⛩️ Shrine of Agony",
+        "Shrine of Greed" to "⛩️ Shrine of Greed",
         "Shrine" to "⛩️ Điện Thờ (Shrine)",
         "Mystery Chest" to "🎁 Mystery Chests",
-        "War Disciple" to "⚔️ War Disciples",
-        "Traveler" to "🧳 Lữ Khách (Traveler)",
-        "Plane Watcher" to "👁️ Plane Watcher",
+        "Traveler Chest" to "🧳 Rương Lữ Khách",
+        "Plane Watcher Chest" to "👁️ Rương Watcher",
         "EMapTreasureChest" to "🎁 Rương Kho Báu",
+        "Treasure Chest" to "🎁 Rương Kho Báu",
         "Treasure Goblin" to "💰 Quái Kho Báu",
-        "Wandering" to "👻 Quái Lang Thang",
-        "Tartarus" to "🌀 Tartarus",
-        "Arcana" to "🔮 Arcana",
-        "Nightmare" to "🌙 Mộng Cảnh",
-        "Dark Surge" to "🌊 Hắc Triều",
-        "Cube" to "🎲 Khối Lập Phương",
-        "Aeterna" to "🏛️ Aeterna",
-        "Clockwork" to "🕰️ Búp Bê Dây Cót",
-        "Frozen" to "❄️ Băng Tuyết",
-        "Outlaw" to "🤠 Ngoài Vòng Pháp Luật",
-        "Sandlord" to "🏜️ Chúa Tể Cát",
-        "Overrealm" to "🌌 Ngoại Giới",
-        "Portal_S9" to "🌀 Sự Kiện Mùa (S9)"
+        "War Disciple" to "⚔️ War Disciples",
+        "Blessed" to "✨ Quái Hiếm Ban Phước",
+        "Possessed" to "👻 Quái Bị Ám",
+        "Rare Monster" to "👾 Tăng Quái Hiếm",
+        "Magic Monster" to "💠 Tăng Quái Xanh",
+        "Pack Size" to "👥 Tăng Đàn Quái",
+        "Drop Quantity" to "📈 Tăng Số Lượng Rơi",
+        "Drop Rarity" to "💎 Tăng Độ Hiếm Rơi",
+        "replicated" to "♊ Nhân Đôi Rơi Đồ",
+        "duplicate" to "♊ Nhân Đôi Rơi Đồ",
+        "Lucky" to "🍀 May Mắn (Lucky)",
+        "Beacon" to "🧭 Rơi Beacon",
+        "Compass" to "🧭 Rơi La Bàn",
+        "Flame Elementium" to "🔥 Rơi FE",
+        "Ember" to "💠 Rơi Ember",
+        "Additional" to "➕ Thêm Phần Thưởng"
     )
     private val currentMapSpecials = mutableSetOf<String>()
 
@@ -200,7 +252,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
 
     private fun completeCurrentMapIfNeeded(): Boolean {
         currentMapSpecials.clear()
-        if (isInCombatMap && hasCurrentData()) {
+        if (hasCurrentData()) {
             exportMapToTxt()
             currentMapCount++
             resetCurrentMapData()
@@ -210,6 +262,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         isInCombatMap = false
         return false
     }
+
     fun processLogChunk(chunk: String) {
         var changed = false
         val now = System.currentTimeMillis()
@@ -301,15 +354,21 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
             // Chuyển cảnh chính xác qua LoadMap:
             // - Về Hideout (/01SD/XZ_YuJinZhiXiBiNanSuo200) -> Kết thúc map ngay lập tức
             // - Vào Map đánh quái (/04DD/...) -> Bắt đầu map mới (nhưng KHÔNG ngắt khi đi cổng phụ trong cùng map)
+                        // 1. Khi tải cảnh về Hideout (01SD / YuJinZhiXiBiNanSuo200) -> Luôn chốt sổ và reset sạch tiến trình
             if (hideoutLoadMapRegex.containsMatchIn(line)) {
                 isReconnecting = false
                 if (completeCurrentMapIfNeeded()) {
                     changed = true
                 }
             } else if (combatLoadMapRegex.containsMatchIn(line)) {
+                // 2. Khi bắt đầu vào bất kỳ map/phó bản OutMap nào từ thành chính -> Đảm bảo khởi tạo map mới sạch sẽ
                 isReconnecting = false
                 if (!isInCombatMap) {
-                    if (mapCostItems.isEmpty()) {
+                    if (mapCostItems.isEmpty() && (rawFeDropped > 0 || lootedItems.isNotEmpty())) {
+                        exportMapToTxt()
+                        currentMapCount++
+                        resetCurrentMapData()
+                    } else if (mapCostItems.isEmpty()) {
                         mapStartTime = System.currentTimeMillis()
                     }
                     currentMapSpecials.clear()
@@ -318,7 +377,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 }
             }
 
-            // Bắt tính năng ẩn từ +Description [...] (Trial: Goddess of Hunting, Traveler, Shrine...)
             if (isInCombatMap && mapSpecialEventRegex.containsMatchIn(line)) {
                 for ((kw, label) in specialKeywordLabels) {
                     if (line.contains(kw, ignoreCase = true) && currentMapSpecials.add(label)) {
@@ -326,6 +384,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                     }
                 }
             }
+
 
             val addOrUpdateMatch = itemAddOrUpdateRegex.find(line)
             if (addOrUpdateMatch != null) {
