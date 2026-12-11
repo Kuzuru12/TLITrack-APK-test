@@ -57,57 +57,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     )
     private val mapOpenStartRegex = Regex("""ItemChange@ ProtoName=Spv3Open start""", RegexOption.IGNORE_CASE)
     private val mapOpenEndRegex = Regex("""ItemChange@ ProtoName=Spv3Open end""", RegexOption.IGNORE_CASE)
-
-    // Nhận diện chính xác cảnh Thành chính / Hideout (YuJinZhiXiBiNanSuo / 01SD) và cảnh Map đánh quái (04DD)
-    private val hideoutLoadMapRegex = Regex(
-        """LogLoad:\s*LoadMap:.*?(?:/01SD/|BiNanSuo|YuJinZhiXi|Hideout|MainHall|Town|EmberRest)""",
-        RegexOption.IGNORE_CASE
-    )
-    private val combatLoadMapRegex = Regex(
-        """LogLoad:\s*LoadMap:\s*/Game/Art/Maps/(?!01SD|HotUpdate)""",
-        RegexOption.IGNORE_CASE
-    )
-    private val reconnectSceneRegex = Regex(
-        """(?:Log file open|LoadMap:\s*/Game/HotUpdate/InitScene)""",
-        RegexOption.IGNORE_CASE
-    )
-
-    private var isInCombatMap = false
-    private var isReconnecting = false
-    private var isOpeningMapProto = false
-
-    private val searchSendRegex = Regex("""Socket SendMessage STT----XchgSearchPrice----SynId\s*=\s*(\d+)""")
-    private val searchRecvRegex = Regex("""Socket RecvMessage STT----XchgSearchPrice----SynId\s*=\s*(\d+)""")
-    private val socketEndRegex = Regex("""Socket (?:SendMessage|RecvMessage) End----""")
-    private val referIdRegex = Regex("""\+(?:refer|itemId|baseId|cfgId)(?:\+\d+)?\s*\[(\d+)\]""")
-    private val referNameRegex = Regex("""\+name(?:\+\d+)?\s*\[([^\]]+)\]""")
-    private val unitPriceEntryRegex = Regex("""\+unitPrices\+\d+\s*\[(\d+(?:\.\d+)?)\]""")
-    private val countEntryRegex = Regex("""\+(?:counts|nums|amounts)\+\d+\s*\[(\d+)\]""")
-
-    private val pendingSearchSynIds = mutableMapOf<String, String>()
-    private var currentSocketMode = ""
-    private var currentSynId = ""
-    private var lastLearnedPriceNote = ""
-    private var lastLearnedPriceTimeMs = 0L
-
-    private val feSlotAmounts = mutableMapOf<String, Int>()
-    private val recvPriceList = mutableListOf<Double>()
-    private val recvCountList = mutableListOf<Int>()
-
-    private val slotState = mutableMapOf<String, Int>()
-    private var isIgnoredProto = false
-
-    private var currentMapCount = 1
-    private var mapStartTime = System.currentTimeMillis()
-
-    private val mapCostItems = mutableMapOf<String, Int>()
-    private var rawFeDropped = 0
-    private val lootedItems = mutableMapOf<String, Int>()
-
-    private val completedMapsHistory = java.util.ArrayDeque<MapSummary>()
-    private var sessionTotalProfitFe = 0.0
-    private var sessionTotalMapSec = 0L
-    private var sessionCompletedMaps = 0
+    
 
     // Bắt trực tiếp từ dòng +Description [...] của AffixInfos và các đối tượng đặc biệt trong map
         // Nhận diện cảnh Thành chính / Hideout (YuJinZhiXiBiNanSuo / 01SD) và TẤT CẢ map chiến đấu (kể cả Season S16 OutMap)
