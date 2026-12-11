@@ -14,15 +14,20 @@ import java.net.URL
 
 data class ItemInfo(val id: String, val name: String, val priceFe: Double)
 
+enum class GameMode(val label: String, val seasonSuffix: String) {
+    NORMAL("Normal", "01"),
+    HARDCORE("Hardcore", "31"),
+    SSF("SSF (Tự cung)", "ssf")
+}
+
 object PriceRepository {
     private const val PREFS_NAME = "tli_price_prefs"
     private const val KEY_PRICE_URL = "pc_price_url"
-    private const val KEY_NAME_URL = "pc_name_url"
+    private const val KEY_GAME_MODE = "selected_game_mode"
 
-        // Nguồn giá cộng đồng mở từ ETor (SS14) + dự phòng tự động dò mùa
-    val DEFAULT_PRICE_URL = "https://etor-beta.710421059.xyz/etor-api/api/prices-snapshot/1601"
-    val ALT_PRICE_URL = "https://etor-beta.710421059.xyz/etor-api/api/prices-snapshot/1601"
-    val DEFAULT_NAME_URL = "https://raw.githubusercontent.com/Apheliops/TLI-Blessing/main/items.json"
+    private const val ETOR_BASE_API = "https://710421059.xyz"
+    val DEFAULT_PRICE_URL = "$ETOR_BASE_API/prices-snapshot/1601"
+    val DEFAULT_NAME_URL = "https://githubusercontent.com"
 
     private var itemList: List<ItemInfo> = emptyList()
     private val mutablePriceMap = mutableMapOf<String, Double>()
@@ -32,18 +37,44 @@ object PriceRepository {
     var lastSyncDebugInfo: String = "Chưa đồng bộ"
         private set
 
-    private var localPriceFile: File? = null
     private var localNameFile: File? = null
     private var appContext: Context? = null
     private val gson = Gson()
 
     fun init(context: Context) {
         appContext = context.applicationContext
-        localPriceFile = File(context.filesDir, "custom_prices.json")
         localNameFile = File(context.filesDir, "custom_names.json")
-        loadInternalPrices()
+        loadBundledAssetNames(context)
+        loadInternalData()
         importFromDownloadFolder()
         refreshItemList()
+    }
+
+    fun getGameMode(): GameMode {
+        val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = prefs?.getString(KEY_GAME_MODE, GameMode.NORMAL.name) ?: GameMode.NORMAL.name
+        return try { GameMode.valueOf(saved) } catch (_: Exception) { GameMode.NORMAL }
+    }
+
+    fun setGameMode(mode: GameMode) {
+        val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs?.edit()?.putString(KEY_GAME_MODE, mode.name)?.apply()
+        mutablePriceMap.clear()
+        loadInternalData()
+        refreshItemList()
+    }
+
+    private fun getPriceFileForCurrentMode(): File? {
+        val dir = appContext?.filesDir ?: return null
+        return File(dir, "custom_prices_${getGameMode().name.lowercase()}.json")
+    }
+
+    private fun loadBundledAssetNames(context: Context) {
+        try {
+            val raw = context.assets.open("items.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val sType = object : TypeToken<Map<String, String>>() {}.type
+            gson.fromJson<Map<String, String>>(raw, sType)?.let { mutableNameMap.putAll(it) }
+        } catch (_: Exception) {}
     }
 
     fun getSavedPriceUrl(): String {
@@ -84,24 +115,27 @@ object PriceRepository {
         refreshItemList()
         saveInternalPrices()
     }
-
-        private fun fetchUrlText(urlStr: String): String {
-    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-        requestMethod = "GET"
-        connectTimeout = 12000
-        readTimeout = 15000
-        instanceFollowRedirects = true // Bật lại chuyển hướng cho GitHub CDN
-        setRequestProperty("Accept", "application/json, text/plain, */*")
-        setRequestProperty("User-Agent", "Mozilla/5.0 (Android 12; Mobile)")
+    private fun fetchUrlText(urlStr: String): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 12000
+            readTimeout = 15000
+            instanceFollowRedirects = true
+            setRequestProperty("Accept", "application/json, text/plain, */*")
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Android 12; Mobile)")
+        }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            throw Exception("HTTP $code")
+        }
+        return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
     }
-    val code = conn.responseCode
-    if (code !in 200..299) {
-        throw Exception("HTTP $code")
+
+    private fun extractSeasonPrefix(jsonText: String): String {
+        val primaryRegex = Regex("""\"currentSeasonId\"\s*:\s*\"?(\d+)\"?""")
+        val fullId = primaryRegex.find(jsonText)?.groupValues?.get(1) ?: "1601"
+        return if (fullId.length >= 2) fullId.dropLast(2) else "16"
     }
-    return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-}
-
-
 
     private fun extractPriceFromObject(obj: com.google.gson.JsonObject): Double {
         val keys = listOf("price", "price_fe", "fe", "unitPrice", "unit_price", "median", "avg", "value")
@@ -152,13 +186,11 @@ object PriceRepository {
             }
         } else if (el.isJsonObject) {
             val obj = el.asJsonObject
-            // Nếu bọc trong key "prices", "data", hoặc "items"
             for (wrapKey in listOf("prices", "data", "items", "result")) {
                 if (obj.has(wrapKey) && (obj.get(wrapKey).isJsonObject || obj.get(wrapKey).isJsonArray)) {
                     count += parseElementRecursive(obj.get(wrapKey))
                 }
             }
-            // Nếu là Map dạng { "100300": 1.0 } hoặc { "100300": { "price": 1.0 } }
             for ((key, valEl) in obj.entrySet()) {
                 if (!key.all { it.isDigit() }) continue
                 if (valEl.isJsonPrimitive && valEl.asJsonPrimitive.isNumber) {
@@ -182,93 +214,46 @@ object PriceRepository {
     }
     suspend fun syncFromPCShare(): Pair<Boolean, Int> = withContext(Dispatchers.IO) {
         importFromDownloadFolder()
-        val primaryUrl = getSavedPriceUrl()
+        val mode = getGameMode()
+
+        if (mode == GameMode.SSF) {
+            lastSyncDebugInfo = "Chế độ SSF: Dùng giá nội bộ (${mutablePriceMap.size} món)"
+            mutablePriceMap["100300"] = 1.0
+            mutableNameMap["100300"] = "Flame Elementium"
+            refreshItemList()
+            return@withContext Pair(true, mutablePriceMap.size)
+        }
+
         val errors = mutableListOf<String>()
-
-        // 1. Tải danh sách tên vật phẩm từ TITrack (SS14)
-        try {
-            val nameJson = fetchUrlText(DEFAULT_NAME_URL)
-            val root = JsonParser.parseString(nameJson.trim())
-            if (root.isJsonObject) {
-                val obj = root.asJsonObject
-                if (obj.has("items") && obj.get("items").isJsonArray) {
-                    for (el in obj.getAsJsonArray("items")) {
-                        if (!el.isJsonObject) continue
-                        val item = el.asJsonObject
-                        val id = extractIdFromObject(item) ?: continue
-                        val name = extractNameFromObject(item)
-                        if (!name.isNullOrBlank()) mutableNameMap[id] = name
-                    }
-                } else {
-                    for ((id, v) in obj.entrySet()) {
-                        if (v.isJsonPrimitive && v.asJsonPrimitive.isString && v.asString.isNotBlank()) {
-                            mutableNameMap[id] = v.asString
-                        }
-                    }
-                }
-            } else if (root.isJsonArray) {
-                parseElementRecursive(root)
-            }
-        } catch (e: Exception) {
-            errors.add("Tên đồ: ${e.message}")
-        }
-
-            suspend fun syncPricesFromNetwork(context: Context): String = withContext(Dispatchers.IO) {
-        val baseUrl = "https://etor-beta.710421059.xyz/etor-api/api"
-        try {
-            // Bước 1: Lấy mã mùa thực tế từ season-status
-            val statusJson = fetchUrlText("$baseUrl/player/season-status")
-            val seasonId = extractSeasonId(statusJson)
-                ?: return@withContext "⚠️ Không tìm thấy mã mùa trong: $statusJson"
-
-            // Bước 2: Tải bảng giá theo đúng mã mùa
-            val priceUrl = "$baseUrl/prices-snapshot/$seasonId"
-            val priceJson = fetchUrlText(priceUrl)
-            val parsed = parsePriceJson(priceJson)
-
-            if (parsed.isNotEmpty()) {
-                cachedPrices.putAll(parsed)
-                saveLearnedPrices(context) // Lưu cache xuống Download để dùng offline
-                return@withContext "✅ Đồng bộ thành công ${parsed.size} món (Mùa $seasonId)"
-            } else {
-                return@withContext "⚠️ Mùa $seasonId trả về dữ liệu trống"
-            }
-        } catch (e: Exception) {
-            return@withContext "❌ Lỗi kết nối ETor: ${e.message}"
-        }
-    }
-
-        private fun extractSeasonId(jsonText: String): String? {
-        // Ưu tiên lấy chính xác trường "currentSeasonId" (ví dụ: "1601")
-        val primaryRegex = Regex("""\"currentSeasonId\"\s*:\s*\"?(\d+)\"?""")
-        primaryRegex.find(jsonText)?.groupValues?.get(1)?.let { return it }
-
-        // Dự phòng nếu tên trường thay đổi
-        val fallbackRegex = Regex("""\"(?:seasonId|season|id)\"\s*:\s*\"?(\d+)\"?""")
-        return fallbackRegex.find(jsonText)?.groupValues?.get(1)
-    }
-
-        // 2. Thử lần lượt các nguồn giá của PC (TLI Companion API -> v1 -> GitHub)
-        val candidateUrls = listOf(primaryUrl, ALT_COMPANION_URL, FALLBACK_GITHUB_URL).distinct()
         var updatedCount = 0
 
-        for (url in candidateUrls) {
-            try {
-                val rawText = fetchUrlText(url)
-                updatedCount = parseAndMergePriceJson(rawText)
-                if (updatedCount > 0) {
-                    lastSyncDebugInfo = "OK ($updatedCount món từ $url)"
-                    break
-                } else {
-                    errors.add("$url -> JSON rỗng/lạ")
+        try {
+            val statusJson = fetchUrlText("$ETOR_BASE_API/player/season-status")
+            val prefix = extractSeasonPrefix(statusJson)
+            val targetSeasonId = "$prefix${mode.seasonSuffix}"
+            val dynamicEtorUrl = "$ETOR_BASE_API/prices-snapshot/$targetSeasonId"
+
+            val candidateUrls = listOf(dynamicEtorUrl, getSavedPriceUrl()).distinct()
+            for (url in candidateUrls) {
+                try {
+                    val rawText = fetchUrlText(url)
+                    updatedCount = parseAndMergePriceJson(rawText)
+                    if (updatedCount > 0) {
+                        lastSyncDebugInfo = "OK [${mode.label} - Mùa $targetSeasonId]: $updatedCount món"
+                        break
+                    } else {
+                        errors.add("$url -> JSON trống")
+                    }
+                } catch (e: Exception) {
+                    errors.add("$url -> ${e.message}")
                 }
-            } catch (e: Exception) {
-                errors.add("$url -> ${e.message}")
             }
+        } catch (e: Exception) {
+            errors.add("SeasonStatus -> ${e.message}")
         }
 
         if (updatedCount == 0) {
-            lastSyncDebugInfo = "Lỗi: ${errors.joinToString(" | ")}"
+            lastSyncDebugInfo = "Lỗi [${mode.label}]: ${errors.joinToString(" | ")}"
         }
 
         mutablePriceMap["100300"] = 1.0
@@ -335,9 +320,9 @@ object PriceRepository {
         return count
     }
 
-    private fun loadInternalPrices() {
+    private fun loadInternalData() {
         try {
-            localPriceFile?.takeIf { it.exists() }?.let { f ->
+            getPriceFileForCurrentMode()?.takeIf { it.exists() }?.let { f ->
                 val dType = object : TypeToken<Map<String, Double>>() {}.type
                 gson.fromJson<Map<String, Double>>(f.readText(Charsets.UTF_8), dType)?.let { mutablePriceMap.putAll(it) }
             }
@@ -350,11 +335,11 @@ object PriceRepository {
 
     private fun saveInternalPrices() {
         try {
-            localPriceFile?.writeText(gson.toJson(mutablePriceMap), Charsets.UTF_8)
+            val mode = getGameMode()
+            getPriceFileForCurrentMode()?.writeText(gson.toJson(mutablePriceMap), Charsets.UTF_8)
             localNameFile?.writeText(gson.toJson(mutableNameMap), Charsets.UTF_8)
-            // Đồng thời xuất bản sao ra thư mục Download để bạn dễ kiểm tra hoặc chép sang PC
             val downloadDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            File(downloadDir, "TLI_Prices_Learned.json").writeText(gson.toJson(mutablePriceMap), Charsets.UTF_8)
+            File(downloadDir, "TLI_Prices_${mode.name}.json").writeText(gson.toJson(mutablePriceMap), Charsets.UTF_8)
         } catch (_: Exception) {}
     }
 
