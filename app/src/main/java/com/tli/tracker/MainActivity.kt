@@ -8,7 +8,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.view.WindowManager
 import android.widget.*
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.widget.addTextChangedListener
 import androidx.lifecycle.lifecycleScope
@@ -22,19 +24,23 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pathBox: EditText
     private lateinit var urlBox: EditText
     private lateinit var statusText: TextView
+
     private val pickFileLauncher = registerForActivityResult(
-    androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
-) { uri ->
-    if (uri != null) {
-        val count = PriceRepository.importFromUri(this, uri)
-        refreshSearchList()
-        Toast.makeText(this, "Đã nạp $count mục dữ liệu!", Toast.LENGTH_SHORT).show()
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val count = PriceRepository.importFromUri(this, uri)
+            refreshSearchList()
+            Toast.makeText(this, "Đã nạp $count mục dữ liệu!", Toast.LENGTH_SHORT).show()
+        }
     }
-}
- 
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Khóa đứng màn hình, không cho bàn phím đẩy/nảy giao diện lên
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+
         PriceRepository.init(this)
 
         val prefs = getSharedPreferences(FarmMonitorService.PREFS_NAME, Context.MODE_PRIVATE)
@@ -42,65 +48,97 @@ class MainActivity : AppCompatActivity() {
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(36, 36, 36, 36)
+            setPadding(32, 24, 32, 24)
         }
 
-        statusText = TextView(this).apply { text = "Đang đồng bộ bảng giá từ PC..." }
+        statusText = TextView(this).apply {
+            text = "Đang đồng bộ bảng giá..."
+            textSize = 12f
+        }
 
-        // 1. Cấu hình đường dẫn UE_game.log
-        val pathLabel = TextView(this).apply {
-            text = "Đường dẫn UE_game.log:"
-            setPadding(0, 12, 0, 4)
+        // 1. Thanh chọn chế độ chơi: Normal / Hardcore / SSF
+        val modeGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            setPadding(0, 8, 0, 8)
         }
-        pathBox = EditText(this).apply {
-            setText(currentPath)
-            textSize = 11f
-        }
-        val btnSavePath = Button(this).apply { text = "Lưu đường dẫn log" }
+        val rbNormal = RadioButton(this).apply { text = "Normal"; id = 101 }
+        val rbHardcore = RadioButton(this).apply { text = "Hardcore"; id = 102 }
+        val rbSsf = RadioButton(this).apply { text = "SSF"; id = 103 }
+        modeGroup.addView(rbNormal)
+        modeGroup.addView(rbHardcore)
+        modeGroup.addView(rbSsf)
 
-        // 2. Cấu hình Link chia sẻ giá từ PC
-        val urlLabel = TextView(this).apply {
-            text = "Link JSON bảng giá chia sẻ từ PC:"
-            setPadding(0, 12, 0, 4)
+        when (PriceRepository.getGameMode()) {
+            GameMode.NORMAL -> modeGroup.check(101)
+            GameMode.HARDCORE -> modeGroup.check(102)
+            GameMode.SSF -> modeGroup.check(103)
         }
+
+        modeGroup.setOnCheckedChangeListener { _, checkedId ->
+            val selectedMode = when (checkedId) {
+                102 -> GameMode.HARDCORE
+                103 -> GameMode.SSF
+                else -> GameMode.NORMAL
+            }
+            PriceRepository.setGameMode(selectedMode)
+            refreshSearchList()
+            runAutoSync()
+        }
+
+        // 2. Nút bật/tắt bảng nổi & Ô tìm kiếm đặt cố định phía trên để không bị bàn phím che/đẩy
+        val btnToggle = Button(this).apply { text = "Bắt đầu theo dõi (Hiện bảng nổi)" }
+        searchBox = EditText(this).apply {
+            hint = "Tìm tên vật phẩm hoặc ID (VD: 100300, Flame)..."
+            isSingleLine = true
+        }
+
+        val scrollView = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1.0f // Chiếm phần không gian linh hoạt ở giữa
+            )
+        }
+        resultText = TextView(this).apply { setPadding(0, 8, 0, 8) }
+        scrollView.addView(resultText)
+
+        // 3. Khu vực cấu hình file & link (Gọn gàng phía dưới)
+        val btnPickFile = Button(this).apply {
+            text = "📂 Chọn tệp Giá / Tên (.json, .txt)"
+            setOnClickListener {
+                pickFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            }
+        }
+
         urlBox = EditText(this).apply {
             setText(PriceRepository.getSavedPriceUrl())
             textSize = 11f
+            isSingleLine = true
+            hint = "Link JSON giá..."
         }
-        val btnSyncUrl = Button(this).apply { text = "Lưu link & Đồng bộ giá PC ngay" }
+        val btnSyncUrl = Button(this).apply { text = "Lưu link & Đồng bộ giá ngay" }
 
-        val btnPickFile = android.widget.Button(this).apply {
-    text = "📂 Chọn tệp Giá / Tên (.json, .txt)"
-    setOnClickListener {
-        pickFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-    }
-}
-// Thêm nút này vào LinearLayout chính của MainActivity:
-// rootLayout.addView(btnPickFile)
+        pathBox = EditText(this).apply {
+            setText(currentPath)
+            textSize = 11f
+            isSingleLine = true
+            hint = "Đường dẫn UE_game.log..."
+        }
+        val btnSavePath = Button(this).apply { text = "Lưu đường dẫn log" }
 
-        // 3. Nút chạy bảng nổi & Tìm kiếm vật phẩm
-        val btnToggle = Button(this).apply { text = "Bắt đầu theo dõi (Hiện bảng nổi)" }
-        searchBox = EditText(this).apply { hint = "Tìm tên vật phẩm hoặc ID (VD: 100300, 394006)..." }
-        val scrollView = ScrollView(this)
-        resultText = TextView(this).apply { setPadding(0, 16, 0, 16) }
-
-        scrollView.addView(resultText)
         layout.addView(statusText)
-        layout.addView(pathLabel)
-        layout.addView(pathBox)
-        layout.addView(btnSavePath)
-        layout.addView(urlLabel)
-        layout.addView(urlBox)
-        layout.addView(btnSyncUrl)
-        layout.addView(btnPickFile)
+        layout.addView(modeGroup)
         layout.addView(btnToggle)
         layout.addView(searchBox)
         layout.addView(scrollView)
+        layout.addView(btnPickFile)
+        layout.addView(urlBox)
+        layout.addView(btnSyncUrl)
+        layout.addView(pathBox)
+        layout.addView(btnSavePath)
         setContentView(layout)
 
         checkStoragePermission()
-
-        // Tự động đồng bộ giá khi vừa mở ứng dụng
         runAutoSync()
 
         btnSavePath.setOnClickListener {
@@ -145,13 +183,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runAutoSync() {
-        statusText.text = "Đang tải bảng giá từ nguồn chia sẻ PC..."
+        val modeLabel = PriceRepository.getGameMode().label
+        statusText.text = "Đang đồng bộ giá [$modeLabel]..."
         lifecycleScope.launch {
             val (ok, count) = PriceRepository.syncFromPCShare()
             statusText.text = if (ok) {
-                "Đã tự động cập nhật $count vật phẩm từ PC!"
+                "✅ [$modeLabel] Cập nhật $count món (${PriceRepository.lastSyncDebugInfo})"
             } else {
-                "Không tải được từ link PC (Đang dùng dữ liệu trên máy)."
+                "⚠️ ${PriceRepository.lastSyncDebugInfo}"
             }
             refreshSearchList()
         }
