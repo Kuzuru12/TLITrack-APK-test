@@ -91,6 +91,8 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private var sessionCompletedMaps = 0
 
     private val mapSpecialEventRegex = Regex(
+        // Chỉ bắt các phụ tố rơi ngẫu nhiên đặc biệt (loại bỏ hoàn toàn mô tả mặc định của map)
+    private val mapSpecialEventRegex = Regex(
         """(?:\+Description\s*\[|EMapTreasureChest|UI_S16_(?:Red|Color)_Chest)[^\r\n]*""",
         RegexOption.IGNORE_CASE
     )
@@ -117,6 +119,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         "Beacon" to "🧭 Rơi Beacon",
         "Compass" to "🧭 Rơi La Bàn"
     )
+
     private val currentMapSpecials = mutableSetOf<String>()
 
     fun getOverlayDisplayText(): String {
@@ -295,7 +298,9 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 }
             }
 
-            if (isInCombatMap && mapSpecialEventRegex.containsMatchIn(line)) {
+                        if (isInCombatMap && mapSpecialEventRegex.containsMatchIn(line) &&
+                !line.contains("synchronized with the stage level", ignoreCase = true)
+            ) {
                 for ((kw, label) in specialKeywordLabels) {
                     if (line.contains(kw, ignoreCase = true) && currentMapSpecials.add(label)) {
                         changed = true
