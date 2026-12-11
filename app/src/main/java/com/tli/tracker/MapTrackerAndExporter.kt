@@ -35,12 +35,11 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
             return when {
                 lower.contains("deepspace") || idNum in 5029L..5035L -> ItemZone.DEEPSPACE
                 lower.contains("netherrealm") || lower.contains("resonance") || idNum in 5020L..5028L -> ItemZone.NETHERREALM
-                lower.contains("compass") || idNum in 10100L..10999L -> ItemZone.COMPASS
-                lower.contains("beacon") || lower.contains("probe") || idNum in 20100L..20999L -> ItemZone.BEACON
+                lower.contains("compass") || lower.contains("probe") || idNum in 10100L..10999L -> ItemZone.COMPASS
+                lower.contains("beacon") || idNum in 20100L..20999L -> ItemZone.BEACON
                 else -> ItemZone.DROP
             }
         }
-    }
 
     private val itemAddOrUpdateRegex = Regex(
         """ItemChange@ (?:Add|Update) Id=(\d+)_[^\s]+ BagNum=(\d+) in PageId=(\d+) SlotId=(\d+)"""
