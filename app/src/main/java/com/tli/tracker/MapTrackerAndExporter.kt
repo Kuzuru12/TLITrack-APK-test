@@ -88,19 +88,40 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private var sessionTotalMapSec = 0L
     private var sessionCompletedMaps = 0
 
-    private val mapSpecialEventRegex = Regex(
-        """(?:Affix|Modifier|LevelEvent|MonsterSpawn|Treasure|Goblin|Wandering|Mechanic)[^\r\n]*""",
+    
+        private val mapSpecialEventRegex = Regex(
+        """(?:Affix|Modifier|LevelEvent|MonsterSpawn|GamePlay|Mechanic|Season|SpawnNpc|AddBuff|Treasure|Goblin|Wandering|Divine|Tartarus|Arcana|Dream|DarkSurge|Cube|Aeterna|Clockwork|Frozen|Outlaw|Overrealm|Sandlord|Boss|Watcher)[^\r\n]*""",
         RegexOption.IGNORE_CASE
     )
     private val specialKeywordLabels = listOf(
         "Treasure" to "💰 Quái Kho Báu",
-        "Goblin" to "💰 Quái Gonlin Kho Báu",
+        "Goblin" to "💰 Quái Kho Báu",
         "Wandering" to "👻 Quái Lang Thang",
-        "Divine" to "✨ Sự Kiện Thần Linh",
-        "Tartarus" to "🌀 Sự Kiện Tartarus",
+        "Divine" to "✨ Thần Linh",
+        "GodOfWar" to "⚔️ Chiến Thần",
+        "Goddess" to "🌟 Nữ Thần",
+        "Hunting" to "🏹 Săn Bắn",
+        "Machine" to "⚙️ Cỗ Máy",
+        "Tartarus" to "🌀 Tartarus",
+        "Arcana" to "🔮 Arcana",
+        "Dream" to "🌙 Mộng Cảnh",
+        "Nightmare" to "🌙 Mộng Cảnh",
+        "DarkSurge" to "🌊 Hắc Triều",
+        "Cube" to "🎲 Khối Lập Phương",
+        "Desire" to "🎲 Khối Lập Phương",
+        "Aeterna" to "🏛️ Aeterna",
+        "Clockwork" to "🕰️ Búp Bê Dây Cót",
+        "Ballet" to "🕰️ Búp Bê Dây Cót",
+        "Frozen" to "❄️ Băng Tuyết",
+        "Canvas" to "🎨 Họa Đô",
+        "Outlaw" to "🤠 Ngoài Vòng Pháp Luật",
+        "Sandlord" to "🏜️ Chúa Tể Cát",
+        "Overrealm" to "🌌 Ngoại Giới",
+        "Watcher" to "👑 Hộ Vệ",
         "Boss" to "👑 Tăng Rơi Boss"
     )
     private val currentMapSpecials = mutableSetOf<String>()
+
     fun getOverlayDisplayText(): String {
         val sb = StringBuilder()
 
@@ -123,9 +144,13 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
             }
         }
 
-        if (currentMapSpecials.isNotEmpty()) {
-            sb.appendLine("★ Map: ${currentMapSpecials.joinToString(", ")}")
+        // Luôn hiển thị dòng đặc biệt: ghi "Trống" nếu map không có sự kiện đặc biệt nào
+        val specialText = if (currentMapSpecials.isEmpty()) {
+            "Trống"
+        } else {
+            currentMapSpecials.joinToString(", ")
         }
+        sb.appendLine("★ Map: $specialText")
         sb.appendLine("====================")
 
         val listToShow = mutableListOf<MapSummary>()
@@ -254,13 +279,14 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                     leftCombatUiPending = true
                     pendingLeaveTimeMs = System.currentTimeMillis()
                 }
-            } else if (fightUiVisibleTrueRegex.containsMatchIn(line)) {
+                        } else if (fightUiVisibleTrueRegex.containsMatchIn(line)) {
                 isReconnecting = false
                 leftCombatUiPending = false
                 if (!isInCombatMap) {
                     if (mapCostItems.isEmpty()) {
                         mapStartTime = System.currentTimeMillis()
                     }
+                    currentMapSpecials.clear()
                     isInCombatMap = true
                     changed = true
                 }
