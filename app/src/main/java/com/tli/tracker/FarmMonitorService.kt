@@ -376,11 +376,11 @@ class FarmMonitorService : Service() {
         }
     }
 
-        private fun startForegroundNotification() {
+            private fun startForegroundNotification() {
         val channelId = "tli_farm_channel"
         val channel = NotificationChannel(channelId, "TLI Farm Tracker", NotificationManager.IMPORTANCE_LOW)
-        getSystemService(NotificationManager.class.java).createNotificationChannel(channel)
-
+        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        notificationManager.createNotificationChannel(channel)
         // Lệnh 1: Nhấn vào thân thông báo -> Mở khóa thao tác chạm Popup
         val unlockIntent = Intent(this, FarmMonitorService::class.java).apply {
             action = "ACTION_UNLOCK_OVERLAY"
