@@ -105,14 +105,13 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         RegexOption.IGNORE_CASE
     )
     private val specialKeywordLabels = listOf(
-        "EMapTreasureChest" to "🎁 Rương Kho Báu",
         "Mystery Chests" to "🎁 Mystery Chests",
-        "Magic Treasure Sentries" to "💰 Quái Xanh Kho Báu",
-        "Treasure Goblin" to "💰 Quái Kho Báu (Goblin)",
+        "Magic Treasure Sentries" to "💰 Quái Ma Pháp Kho Báu",
         "Treasure Monster" to "💰 Quái Kho Báu",
-        "blessed Rare monsters" to "✨ Quái Hiếm Ban Phước",
         "Priceless" to "💎 +50% Đồ Quý",
         "Rift Portal" to "🌀 Cổng Rift Hiếm",
+        "more Disciple monster" to "🍬 nhiều Quái hiếm",
+        "more blessed Rare monsters" to "👾 nhiều Quái hiếm được ban phước",
     )
 
     private val currentMapSpecials = mutableSetOf<String>()
