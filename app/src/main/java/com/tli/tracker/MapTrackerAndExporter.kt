@@ -272,6 +272,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
             }
 
                       // Bắt đầu mở cổng map (Spv3Open) -> Nếu còn dữ liệu map cũ chưa chốt thì chốt ngay để chống cộng dồn x2 chi phí
+                        // Bắt đầu mở cổng map mới (Spv3Open) -> Chốt map cũ nếu trước đó bị rớt mạng bỏ dở
             if (mapOpenStartRegex.containsMatchIn(line)) {
                 if (hasCurrentData() && !isInCombatMap) {
                     exportMapToTxt()
@@ -286,27 +287,21 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 return@forEach
             }
 
-            // 1. Khi load về Hideout -> Kết thúc map hiện tại (kể cả vừa đi Void Sea/Tarot/Nhà tù về)
+            // 1. Khi load về Thành chính (Hideout)
             if (hideoutLoadMapRegex.containsMatchIn(line)) {
-                if (!isReconnecting && (isInCombatMap || isInSideMap)) {
+                // CHỈ chốt map khi về thành bình thường (không phải vừa bị rớt mạng / logout)
+                if (!isReconnecting && isInCombatMap) {
                     if (completeCurrentMapIfNeeded()) {
                         changed = true
                     }
                 }
                 isReconnecting = false
                 isInCombatMap = false
-                isInSideMap = false
             } 
-            // 2. Khi load vào Map chính Netherrealm (01SD, 02KD, 03YL, 06SQ...)
-            else if (mainNetherrealmMapRegex.containsMatchIn(line)) {
+            // 2. Khi vào Map đánh quái hoặc chuyển qua lại giữa các tầng cổng Overrealm
+            else if (combatOrEventMapRegex.containsMatchIn(line)) {
                 isReconnecting = false
-                // Nếu trước đó đang ở map phụ (VD: đi xong Void Sea về thẳng map chính) thì chốt map phụ trước
-                if (isInSideMap && hasCurrentData()) {
-                    exportMapToTxt()
-                    currentMapCount++
-                    resetCurrentMapData()
-                }
-                isInSideMap = false
+                // Nếu đã ở trong map (isInCombatMap == true) thì giữ nguyên bộ đếm, không tách map khi qua tầng Overrealm
                 if (!isInCombatMap) {
                     if (mapCostItems.isEmpty()) {
                         mapStartTime = System.currentTimeMillis()
@@ -317,22 +312,9 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                     changed = true
                 }
             }
-            // 3. Khi load vào Map phụ (Void Sea, Tarot, Nhà tù S16, Phòng mổ S13)
-            else if (sideSubMapRegex.containsMatchIn(line)) {
-                isReconnecting = false
-                // Nếu chui từ map chính vào Tarot/Nhà tù thì gộp chung vào map hiện tại;
-                // Nếu mở từ Hideout (isInCombatMap == false) thì tính là 1 lượt map phụ (0 chi phí)
-                if (!isInCombatMap && !isInSideMap) {
-                    mapStartTime = System.currentTimeMillis()
-                    combatEnterTimeMs = System.currentTimeMillis()
-                    currentMapSpecials.clear()
-                    isInSideMap = true
-                    changed = true
-                }
-            }
 
-            // Quét phụ tố đặc biệt & Rương S16 ở cả map chính lẫn map phụ (Nhà tù S16)
-            if ((isInCombatMap || isInSideMap) && mapSpecialEventRegex.containsMatchIn(line) &&
+            // Quét phụ tố đặc biệt & Rương kho báu trong map
+            if (isInCombatMap && mapSpecialEventRegex.containsMatchIn(line) &&
                 !line.contains("synchronized with the stage level", ignoreCase = true)
             ) {
                 for ((kw, label) in specialKeywordLabels) {
