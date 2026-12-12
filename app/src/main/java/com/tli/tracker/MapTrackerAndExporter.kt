@@ -118,6 +118,17 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private val currentMapSpecials = mutableSetOf<String>()
 
     fun getOverlayDisplayText(): String {
+    private fun formatDuration(totalSec: Long): String {
+        val mins = totalSec / 60
+        val secs = totalSec % 60
+        return if (mins > 0) {
+            String.format(Locale.US, "%dm %02ds", mins, secs)
+        } else {
+            "${secs}s"
+        }
+    }
+
+    fun getOverlayDisplayText(): String {
         val sb = StringBuilder()
 
         val bagFeTotal = feSlotAmounts.values.sum()
@@ -138,9 +149,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 lastLearnedPriceNote = ""
             }
         }
-
-        val specialText = if (currentMapSpecials.isEmpty()) "Trống" else currentMapSpecials.joinToString(", ")
-        sb.appendLine("★ Map: $specialText")
         sb.appendLine("====================")
 
         val listToShow = mutableListOf<MapSummary>()
@@ -152,7 +160,8 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         val recentMaps = listToShow.takeLast(2)
         recentMaps.forEachIndexed { idx, m ->
             if (idx > 0) sb.appendLine("--------------------")
-            val status = if (m.isFinished) "Xong ${m.durationSec}s" else "Đang đi (${m.durationSec}s)"
+            val timeStr = formatDuration(m.durationSec)
+            val status = if (m.isFinished) "Xong $timeStr" else "Đang đi ($timeStr)"
             sb.appendLine("Map #${m.mapNumber} [$status]")
             sb.appendLine("Chi: -${fmt(m.costFe)} | FE: +${m.rawFe} | Đồ: +${fmt(m.itemsNetFe)}")
             val sign = if (m.netProfitFe >= 0) "+" else ""
@@ -485,7 +494,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         val timeStamp = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(Date())
         val sb = StringBuilder()
         sb.appendLine("==================================================")
-        sb.appendLine("MAP #${summary.mapNumber} | Lúc: $timeStamp | Thời gian: ${summary.durationSec}s")
+        sb.appendLine("MAP #${summary.mapNumber} | Lúc: $timeStamp | Thời gian: ${formatDuration(summary.durationSec)}")
         sb.appendLine("--------------------------------------------------")
         sb.appendLine("1. CHI PHÍ BẢN ĐỒ (Khoản âm): -${fmt(summary.costFe)} FE")
         mapCostItems.forEach { (id, count) ->
