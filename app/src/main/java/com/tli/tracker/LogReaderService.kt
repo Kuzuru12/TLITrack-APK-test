@@ -12,6 +12,7 @@ class LogReaderService : ILogReaderService.Stub() {
     }
 
     override fun readNewLogLines(filePath: String, lastOffset: Long): Array<String> {
+        override fun readNewLogLines(filePath: String, lastOffset: Long): Array<String> {
         return try {
             val file = File(filePath)
             if (!file.exists() || !file.canRead()) return arrayOf("", "0")
@@ -19,12 +20,10 @@ class LogReaderService : ILogReaderService.Stub() {
             val currentLength = file.length()
             if (currentLength <= 0L) return arrayOf("", "0")
 
-            // Nếu truyền Long.MAX_VALUE thì chỉ trả về độ dài hiện tại của file
             if (lastOffset == Long.MAX_VALUE) {
                 return arrayOf("", currentLength.toString())
             }
 
-            // Nếu file bị game reset (nhỏ hơn offset cũ) hoặc lần đầu mở khi file quá lớn, nhảy tới gần cuối file
             val startOffset = when {
                 currentLength < lastOffset -> 0L
                 (currentLength - lastOffset) > (MAX_CHUNK_BYTES * 8) -> currentLength - MAX_CHUNK_BYTES
@@ -36,7 +35,6 @@ class LogReaderService : ILogReaderService.Stub() {
             }
 
             val bytesToRead = min(currentLength - startOffset, MAX_CHUNK_BYTES).toInt()
-            val newOffset = startOffset + bytesToRead
             val buffer = ByteArray(bytesToRead)
 
             RandomAccessFile(file, "r").use { raf ->
@@ -44,7 +42,25 @@ class LogReaderService : ILogReaderService.Stub() {
                 raf.readFully(buffer)
             }
 
-            arrayOf(String(buffer, Charsets.UTF_8), newOffset.toString())
+            // Tìm vị trí xuống dòng (\n) cuối cùng để không bao giờ cắt đôi một dòng log
+            var lastNewlineIdx = -1
+            for (i in buffer.indices.reversed()) {
+                if (buffer[i] == '\n'.code.toByte()) {
+                    lastNewlineIdx = i
+                    break
+                }
+            }
+
+            if (lastNewlineIdx == -1) {
+                // Dòng hiện tại chưa ghi xong xuống dòng -> Chờ lần đọc tiếp theo
+                return arrayOf("", startOffset.toString())
+            }
+
+            val validBytesCount = lastNewlineIdx + 1
+            val newOffset = startOffset + validBytesCount
+            val validText = String(buffer, 0, validBytesCount, Charsets.UTF_8)
+
+            arrayOf(validText, newOffset.toString())
         } catch (e: Exception) {
             arrayOf("", lastOffset.toString())
         }
