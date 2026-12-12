@@ -21,38 +21,50 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         const val TAX_MULTIPLIER = 0.875
     }
 
+        // Bắt sự kiện thêm hoặc cập nhật số lượng vật phẩm trong túi
     private val itemAddOrUpdateRegex = Regex(
         """ItemChange@ (?:Add|Update) Id=(\d+)_[^\s]+ BagNum=(\d+) in PageId=(\d+) SlotId=(\d+)"""
     )
+    // Bắt sự kiện xóa vật phẩm khỏi ô túi
     private val itemDelRegex = Regex(
         """ItemChange@ Delete Id=(\d+)_[^\s]+ in PageId=(\d+) SlotId=(\d+)"""
     )
+    // Bỏ qua các thao tác kho, chợ, trang bị, đổi mảnh (ExchangeItem) và sắp xếp túi (ResetItemsLayout)
     private val protoStartRegex = Regex(
-        """ItemChange@ ProtoName=(MoveWareHouseItems|Xchg\w*|Booth\w*|Mail\w*|Equip\w*|UnEquip\w*|PutOn\w*|TakeOff\w*|Destiny\w*|Fate\w*) start""",
+        """ItemChange@ ProtoName=(MoveWareHouseItems\w*|Xchg\w*|Booth\w*|Mail\w*|Equip\w*|UnEquip\w*|PutOn\w*|TakeOff\w*|Destiny\w*|Fate\w*|ExchangeItem|ResetItemsLayout) start""",
         RegexOption.IGNORE_CASE
     )
     private val protoEndRegex = Regex(
-        """ItemChange@ ProtoName=(MoveWareHouseItems|Xchg\w*|Booth\w*|Mail\w*|Equip\w*|UnEquip\w*|PutOn\w*|TakeOff\w*|Destiny\w*|Fate\w*) end""",
+        """ItemChange@ ProtoName=(MoveWareHouseItems\w*|Xchg\w*|Booth\w*|Mail\w*|Equip\w*|UnEquip\w*|PutOn\w*|TakeOff\w*|Destiny\w*|Fate\w*|ExchangeItem|ResetItemsLayout) end""",
         RegexOption.IGNORE_CASE
     )
+    // Gói tin tiêu hao la bàn, beacon, resonance khi mở cổng map
     private val mapOpenStartRegex = Regex("""ItemChange@ ProtoName=Spv3Open start""", RegexOption.IGNORE_CASE)
     private val mapOpenEndRegex = Regex("""ItemChange@ ProtoName=Spv3Open end""", RegexOption.IGNORE_CASE)
 
-    // Chỉ bắt duy nhất LogLoad: LoadMap: của Unreal Engine để tránh kích hoạt 2 lần
+    // Nhận diện về Hideout (Trú ẩn)
     private val hideoutLoadMapRegex = Regex(
-        """LogLoad:\s*LoadMap:.*?(?:/01SD/|BiNanSuo|YuJinZhiXi|Hideout|MainHall|Town|EmberRest)""",
+        """LogLoad:\s*LoadMap:.*?(?:/01SD/XZ_|BiNanSuo|YuJinZhiXi|Hideout|MainHall|Town|EmberRest)""",
         RegexOption.IGNORE_CASE
     )
-    private val combatLoadMapRegex = Regex(
-        """LogLoad:\s*LoadMap:\s*/Game/Art/(?!Maps/01SD|.*(?:BiNanSuo|YuJinZhiXi|Hideout|InitScene|Login))""",
+    // Nhận diện Map chính (Netherrealm): Chỉ bắt /Game/Art/Maps/0... (loại trừ Hideout XZ_ và các map phụ Season/S2)
+    private val mainNetherrealmMapRegex = Regex(
+        """LogLoad:\s*LoadMap:\s*/Game/Art/Maps/0\d+[A-Z]+/(?!XZ_|.*(?:BiNanSuo|YuJinZhiXi|Hideout))""",
         RegexOption.IGNORE_CASE
     )
+    // Nhận diện các Map phụ/sự kiện (Void Sea S2, Tarot S9, Phòng mổ S13, Nhà tù S16) - không tốn la bàn
+    private val sideSubMapRegex = Regex(
+        """LogLoad:\s*LoadMap:\s*/Game/Art/(?:Maps/S2/|Season/)""",
+        RegexOption.IGNORE_CASE
+    )
+    // Nhận diện mất kết nối hoặc khởi động lại game
     private val reconnectSceneRegex = Regex(
-        """(?:Log file open|LoadMap:\s*/Game/HotUpdate/InitScene)""",
+        """(?:Log file open|LoadMap:\s*/Game/HotUpdate/InitScene|LoadMap:.*LoginScene)""",
         RegexOption.IGNORE_CASE
     )
 
     private var isInCombatMap = false
+    private var isInSideMap = false // Đánh dấu đang ở map phụ (Void Sea, Nhà tù, Tarot...)
     private var combatEnterTimeMs = 0L
     private var isReconnecting = false
     private var isOpeningMapProto = false
@@ -89,30 +101,22 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private var sessionTotalProfitFe = 0.0
     private var sessionTotalMapSec = 0L
     private var sessionCompletedMaps = 0
-        // Chỉ bắt các phụ tố rơi ngẫu nhiên đặc biệt (loại bỏ hoàn toàn mô tả mặc định của map)
-        // Chỉ bắt các phụ tố rơi ngẫu nhiên đặc biệt (loại bỏ Tarot, Shrine, buff 100%/200% cố định)
+
+    // Bắt các phụ tố đặc biệt của map và âm thanh rương S16
     private val mapSpecialEventRegex = Regex(
-        """(?:\+Description\s*\[|EMapTreasureChest|UI_S16_(?:Red|Color)_Chest)[^\r\n]*""",
+        """(?:\+Description\s*\[|EMapTreasureChest|UI_S16_(?:Red|Color|Medium)_Chest)[^\r\n]*""",
         RegexOption.IGNORE_CASE
     )
     private val specialKeywordLabels = listOf(
-        "UI_S16_Color_Chest" to "🌈 Rương Cầu Vồng",
-        "UI_S16_Red_Chest" to "🟥 Rương Đỏ",
         "EMapTreasureChest" to "🎁 Rương Kho Báu",
         "Mystery Chests" to "🎁 Mystery Chests",
         "Magic Treasure Sentries" to "💰 Quái Xanh Kho Báu",
         "Treasure Goblin" to "💰 Quái Kho Báu (Goblin)",
         "Treasure Monster" to "💰 Quái Kho Báu",
         "blessed Rare monsters" to "✨ Quái Hiếm Ban Phước",
-        "Ultimate Ember" to "🔥 Rơi Ultimate Ember",
-        "additional Compass" to "🧭 +36% Boss Rơi La Bàn",
-        "Priceless" to "💎 +50% Đồ Priceless",
-        "Vorax-infected monsters to appear" to "👾 +20-40% Quái Vorax",
-        "Boss Whisper" to "🔥 +50% Quái Boss Whisper",
+        "Priceless" to "💎 +50% Đồ Quý",
         "Rift Portal" to "🌀 Cổng Rift Hiếm",
-        "Beacon" to "🧭 Rơi Beacon"
     )
-
 
     private val currentMapSpecials = mutableSetOf<String>()
 
@@ -169,19 +173,22 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         }
     }
 
-    private fun completeCurrentMapIfNeeded(): Boolean {
+        private fun completeCurrentMapIfNeeded(): Boolean {
         currentMapSpecials.clear()
-        // Chỉ chốt map khi đã thực sự ở trong map đánh quái (tránh tạo map ma 12s lúc đang mở cổng ở Hideout)
-        if (isInCombatMap && hasCurrentData()) {
+        // Chỉ chốt sổ và lưu file TXT khi đã thực sự đi map chiến đấu và có dữ liệu
+        if ((isInCombatMap || isInSideMap) && hasCurrentData()) {
             exportMapToTxt()
             currentMapCount++
             resetCurrentMapData()
             isInCombatMap = false
+            isInSideMap = false
             return true
         }
         isInCombatMap = false
+        isInSideMap = false
         return false
     }
+
         fun processLogChunk(chunk: String) {
         var changed = false
         val now = System.currentTimeMillis()
@@ -261,7 +268,13 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 return@forEach
             }
 
+                      // Bắt đầu mở cổng map (Spv3Open) -> Nếu còn dữ liệu map cũ chưa chốt thì chốt ngay để chống cộng dồn x2 chi phí
             if (mapOpenStartRegex.containsMatchIn(line)) {
+                if (hasCurrentData() && !isInCombatMap) {
+                    exportMapToTxt()
+                    currentMapCount++
+                    resetCurrentMapData()
+                }
                 isOpeningMapProto = true
                 return@forEach
             }
@@ -270,17 +283,27 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 return@forEach
             }
 
+            // 1. Khi load về Hideout -> Kết thúc map hiện tại (kể cả vừa đi Void Sea/Tarot/Nhà tù về)
             if (hideoutLoadMapRegex.containsMatchIn(line)) {
-                // Chỉ kết thúc map khi thực sự đã đi trong map đánh quái (isInCombatMap == true)
-                // Nếu mới đăng nhập lại ở Hideout (isReconnecting == true) thì không chốt nhầm
-                if (!isReconnecting && isInCombatMap) {
+                if (!isReconnecting && (isInCombatMap || isInSideMap)) {
                     if (completeCurrentMapIfNeeded()) {
                         changed = true
                     }
                 }
                 isReconnecting = false
-            } else if (combatLoadMapRegex.containsMatchIn(line)) {
+                isInCombatMap = false
+                isInSideMap = false
+            } 
+            // 2. Khi load vào Map chính Netherrealm (01SD, 02KD, 03YL, 06SQ...)
+            else if (mainNetherrealmMapRegex.containsMatchIn(line)) {
                 isReconnecting = false
+                // Nếu trước đó đang ở map phụ (VD: đi xong Void Sea về thẳng map chính) thì chốt map phụ trước
+                if (isInSideMap && hasCurrentData()) {
+                    exportMapToTxt()
+                    currentMapCount++
+                    resetCurrentMapData()
+                }
+                isInSideMap = false
                 if (!isInCombatMap) {
                     if (mapCostItems.isEmpty()) {
                         mapStartTime = System.currentTimeMillis()
@@ -291,8 +314,22 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                     changed = true
                 }
             }
+            // 3. Khi load vào Map phụ (Void Sea, Tarot, Nhà tù S16, Phòng mổ S13)
+            else if (sideSubMapRegex.containsMatchIn(line)) {
+                isReconnecting = false
+                // Nếu chui từ map chính vào Tarot/Nhà tù thì gộp chung vào map hiện tại;
+                // Nếu mở từ Hideout (isInCombatMap == false) thì tính là 1 lượt map phụ (0 chi phí)
+                if (!isInCombatMap && !isInSideMap) {
+                    mapStartTime = System.currentTimeMillis()
+                    combatEnterTimeMs = System.currentTimeMillis()
+                    currentMapSpecials.clear()
+                    isInSideMap = true
+                    changed = true
+                }
+            }
 
-                        if (isInCombatMap && mapSpecialEventRegex.containsMatchIn(line) &&
+            // Quét phụ tố đặc biệt & Rương S16 ở cả map chính lẫn map phụ (Nhà tù S16)
+            if ((isInCombatMap || isInSideMap) && mapSpecialEventRegex.containsMatchIn(line) &&
                 !line.contains("synchronized with the stage level", ignoreCase = true)
             ) {
                 for ((kw, label) in specialKeywordLabels) {
@@ -300,6 +337,11 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                         changed = true
                     }
                 }
+            }
+                        // Khi game đồng bộ lại toàn bộ túi đồ lúc đăng nhập -> Chỉ cập nhật mốc slotState, không tính là nhặt/chi
+            if (line.contains("ItemChange@ Reset PageId=")) {
+                isReconnecting = false
+                return@forEach
             }
 
             val addOrUpdateMatch = itemAddOrUpdateRegex.find(line)
@@ -321,10 +363,11 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                     feSlotAmounts[slotKey] = newBagNum
                     changed = true
                 }
-
+                // Chỉ tính toán lãi/lỗ khi KHÔNG nằm trong gói đồng bộ túi đồ (Reset) và KHÔNG nằm trong gói giao dịch/đổi đồ
                 if (!isIgnoredProto && !isReconnecting) {
                     if (oldNum == null && !isAddEvent) {
-                        // Chỉ tính chi phí khi đang ở trong gói mở bản đồ Spv3Open (tránh tính nhầm khi mở túi đồ)
+                        // Lần đầu thấy item này cập nhật số lượng (do vừa log in xong) -> Chỉ lưu mốc slotState
+                        // Trừ trường hợp đang nằm trực tiếp trong gói mở cổng Spv3Open
                         if (isOpeningMapProto && baseId != FE_BASE_ID) {
                             mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + 1
                             changed = true
@@ -334,11 +377,14 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
 
                     val delta = newBagNum - (oldNum ?: 0)
                     if (delta > 0) {
-                        if (pageId == "102" && baseId == FE_BASE_ID) rawFeDropped += delta
-                        else if (baseId != FE_BASE_ID) lootedItems[baseId] = (lootedItems[baseId] ?: 0) + delta
-                        changed = true
+                        // Chỉ tính đồ nhặt được khi đang ở trong map (tránh tính nhầm đồ nhận từ thư/NPC ở Hideout)
+                        if (isInCombatMap || isInSideMap) {
+                            if (pageId == "102" && baseId == FE_BASE_ID) rawFeDropped += delta
+                            else if (baseId != FE_BASE_ID) lootedItems[baseId] = (lootedItems[baseId] ?: 0) + delta
+                            changed = true
+                        }
                     } else if (delta < 0 && baseId != FE_BASE_ID) {
-                        // Chỉ trừ vào chi phí map khi tiêu hao trong gói Spv3Open
+                        // Chỉ trừ vào chi phí map khi tiêu hao trực tiếp trong gói mở bản đồ Spv3Open
                         if (isOpeningMapProto) {
                             mapCostItems[baseId] = (mapCostItems[baseId] ?: 0) + (-delta)
                             changed = true
