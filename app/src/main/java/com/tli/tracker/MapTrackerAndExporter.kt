@@ -141,15 +141,19 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         sb.appendLine("Túi: $bagStatus | ${fmt(fePerHour)} FE/h")
         sb.appendLine("Phiên (${sessionCompletedMaps} map): ${if (totalProfitNow >= 0) "+" else ""}${fmt(totalProfitNow)} FE")
 
-        if (lastLearnedPriceNote.isNotEmpty()) {
+                if (lastLearnedPriceNote.isNotEmpty()) {
             if (System.currentTimeMillis() - lastLearnedPriceTimeMs <= 1000L) {
                 sb.appendLine("📈 $lastLearnedPriceNote")
             } else {
                 lastLearnedPriceNote = ""
             }
         }
-        sb.appendLine("====================")
 
+        // Luôn hiển thị dòng ★ Map: nếu không có sự kiện đặc biệt thì hiện "Trống"
+        val specialText = if (currentMapSpecials.isEmpty()) "Trống" else currentMapSpecials.joinToString(", ")
+        sb.appendLine("★ Map: $specialText")
+        sb.appendLine("====================")
+        
         val listToShow = mutableListOf<MapSummary>()
         completedMapsHistory.lastOrNull()?.let { listToShow.add(it) }
         if (hasCurrentData() || listToShow.isEmpty()) {
