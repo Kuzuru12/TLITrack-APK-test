@@ -117,7 +117,6 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
 
     private val currentMapSpecials = mutableSetOf<String>()
 
-    fun getOverlayDisplayText(): String {
     private fun formatDuration(totalSec: Long): String {
         val mins = totalSec / 60
         val secs = totalSec % 60
@@ -372,7 +371,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                     val delta = newBagNum - (oldNum ?: 0)
                     if (delta > 0) {
                         // Chỉ tính đồ nhặt được khi đang ở trong map (tránh tính nhầm đồ nhận từ thư/NPC ở Hideout)
-                        if (isInCombatMap || isInSideMap) {
+                        if (isInCombatMap) {
                             if (pageId == "102" && baseId == FE_BASE_ID) rawFeDropped += delta
                             else if (baseId != FE_BASE_ID) lootedItems[baseId] = (lootedItems[baseId] ?: 0) + delta
                             changed = true
