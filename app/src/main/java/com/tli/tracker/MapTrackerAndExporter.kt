@@ -42,32 +42,29 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private val mapOpenStartRegex = Regex("""ItemChange@ ProtoName=Spv3Open start""", RegexOption.IGNORE_CASE)
     private val mapOpenEndRegex = Regex("""ItemChange@ ProtoName=Spv3Open end""", RegexOption.IGNORE_CASE)
 
-    // Nhận diện về Hideout (Trú ẩn)
+    // Nhận diện về Hideout (Thành chính / Trú ẩn)
     private val hideoutLoadMapRegex = Regex(
         """LogLoad:\s*LoadMap:.*?(?:/01SD/XZ_|BiNanSuo|YuJinZhiXi|Hideout|MainHall|Town|EmberRest)""",
         RegexOption.IGNORE_CASE
     )
-    // Nhận diện Map chính (Netherrealm): Chỉ bắt /Game/Art/Maps/0... (loại trừ Hideout XZ_ và các map phụ Season/S2)
-    private val mainNetherrealmMapRegex = Regex(
-        """LogLoad:\s*LoadMap:\s*/Game/Art/Maps/0\d+[A-Z]+/(?!XZ_|.*(?:BiNanSuo|YuJinZhiXi|Hideout))""",
+    // Nhận diện TẤT CẢ các map đánh quái & tầng sự kiện (Map chính, Overrealm nhiều tầng, Void Sea, Tarot, Nhà tù...)
+    // Loại trừ Hideout (XZ_), InitScene và LoginScene
+    private val combatOrEventMapRegex = Regex(
+        """LogLoad:\s*LoadMap:\s*/Game/Art/(?!Maps/01SD/XZ_|UIV2/Login|.*(?:BiNanSuo|YuJinZhiXi|Hideout|InitScene|LoginScene))""",
         RegexOption.IGNORE_CASE
     )
-    // Nhận diện các Map phụ/sự kiện (Void Sea S2, Tarot S9, Phòng mổ S13, Nhà tù S16) - không tốn la bàn
-    private val sideSubMapRegex = Regex(
-        """LogLoad:\s*LoadMap:\s*/Game/Art/(?:Maps/S2/|Season/)""",
-        RegexOption.IGNORE_CASE
-    )
-    // Nhận diện mất kết nối hoặc khởi động lại game
+    // Nhận diện mất kết nối, đăng xuất hoặc khởi động lại game
     private val reconnectSceneRegex = Regex(
         """(?:Log file open|LoadMap:\s*/Game/HotUpdate/InitScene|LoadMap:.*LoginScene)""",
         RegexOption.IGNORE_CASE
     )
 
     private var isInCombatMap = false
-    private var isInSideMap = false // Đánh dấu đang ở map phụ (Void Sea, Nhà tù, Tarot...)
     private var combatEnterTimeMs = 0L
     private var isReconnecting = false
     private var isOpeningMapProto = false
+
+
 
     private val searchSendRegex = Regex("""Socket SendMessage STT----XchgSearchPrice----SynId\s*=\s*(\d+)""")
     private val searchRecvRegex = Regex("""Socket RecvMessage STT----XchgSearchPrice----SynId\s*=\s*(\d+)""")
@@ -167,27 +164,33 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
 
     fun onTick() {
         val now = System.currentTimeMillis()
+        var needRefresh = false
+
         if (lastLearnedPriceNote.isNotEmpty() && now - lastLearnedPriceTimeMs > 1000L) {
             lastLearnedPriceNote = ""
+            needRefresh = true
+        }
+    if (isInCombatMap) {
+            needRefresh = true
+        }
+
+        if (needRefresh) {
             onStatsUpdated(getOverlayDisplayText())
         }
     }
-
         private fun completeCurrentMapIfNeeded(): Boolean {
         currentMapSpecials.clear()
-        // Chỉ chốt sổ và lưu file TXT khi đã thực sự đi map chiến đấu và có dữ liệu
-        if ((isInCombatMap || isInSideMap) && hasCurrentData()) {
+        // Chỉ chốt sổ và lưu file TXT khi đã thực sự ở trong map và có dữ liệu
+        if (isInCombatMap && hasCurrentData()) {
             exportMapToTxt()
             currentMapCount++
             resetCurrentMapData()
             isInCombatMap = false
-            isInSideMap = false
             return true
         }
         isInCombatMap = false
-        isInSideMap = false
         return false
-    }
+        }
 
         fun processLogChunk(chunk: String) {
         var changed = false
