@@ -301,12 +301,21 @@ class FarmMonitorService : Service() {
         } catch (_: Exception) {}
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "ACTION_UNLOCK_OVERLAY") {
-            setOverlayTouchLock(false)
+        override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            "ACTION_UNLOCK_OVERLAY" -> {
+                setOverlayTouchLock(false)
+            }
+            "ACTION_STOP_TRACKER" -> {
+                // Dừng dịch vụ nền -> Tự động kích hoạt onDestroy() để lưu nốt map hiện tại và tắt cả 2 cửa sổ nổi
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
         }
         return START_STICKY
     }
+
 
     private fun resolveLogPath(): String {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -367,11 +376,12 @@ class FarmMonitorService : Service() {
         }
     }
 
-    private fun startForegroundNotification() {
+        private fun startForegroundNotification() {
         val channelId = "tli_farm_channel"
         val channel = NotificationChannel(channelId, "TLI Farm Tracker", NotificationManager.IMPORTANCE_LOW)
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        getSystemService(NotificationManager.class.java).createNotificationChannel(channel)
 
+        // Lệnh 1: Nhấn vào thân thông báo -> Mở khóa thao tác chạm Popup
         val unlockIntent = Intent(this, FarmMonitorService::class.java).apply {
             action = "ACTION_UNLOCK_OVERLAY"
         }
@@ -380,11 +390,28 @@ class FarmMonitorService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        // Lệnh 2: Nhấn vào nút "Tắt Tracker" -> Dừng toàn bộ Tracker & gỡ Overlay
+        val stopIntent = Intent(this, FarmMonitorService::class.java).apply {
+            action = "ACTION_STOP_TRACKER"
+        }
+        val pendingStop = PendingIntent.getService(
+            this, 1, stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopAction = Notification.Action.Builder(
+            android.R.drawable.ic_menu_close_clear_cancel,
+            "Tắt Tracker",
+            pendingStop
+        ).build()
+
         val notification = Notification.Builder(this, channelId)
             .setContentTitle("TLI Farm Tracker đang chạy")
-            .setContentText("Nhấn vào đây để MỞ KHÓA thao tác chạm Popup")
+            .setContentText("Nhấn vào đây để MỞ KHÓA Popup | Hoặc bấm Tắt Tracker")
             .setSmallIcon(android.R.drawable.ic_menu_save)
             .setContentIntent(pendingUnlock)
+            .addAction(stopAction)
+            .setOngoing(true)
             .build()
 
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
