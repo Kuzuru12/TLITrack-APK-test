@@ -99,22 +99,35 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     private var sessionTotalMapSec = 0L
     private var sessionCompletedMaps = 0
 
-    // Bắt các phụ tố đặc biệt của map và âm thanh rương S16
-    private val mapSpecialEventRegex = Regex(
-        """(?:\+Description\s*\[|EMapTreasureChest)[^\r\n]*""",
-        RegexOption.IGNORE_CASE
-    )
-    private val specialKeywordLabels = listOf(
-        "Mystery Chests" to "🎁 Mystery Chests",
-        "Magic Treasure Sentries" to "💰 Quái Ma Pháp Kho Báu",
-        "Treasure Monster" to "💰 Quái Kho Báu",
-        "Priceless" to "💎 +50% Đồ Quý",
-        "Rift Portal" to "🌀 Cổng Rift Hiếm",
-        "more Disciple monster" to "🍬 nhiều Quái hiếm",
-        "more blessed Rare monsters" to "👾 nhiều Quái hiếm được ban phước",
+        // Bắt mã ID phụ tố map (+Id [số]) và Object Rương Kho Báu trong engine (EMapTreasureChest)
+    private val mapAffixIdRegex = Regex("""\+Id\s*\[(\d{5,9})\]""")
+    private val mapChestObjectRegex = Regex("""EMapTreasureChest""", RegexOption.IGNORE_CASE)
+
+    // Bảng ánh xạ Mã ID Buff Map thuần túy -> Nhãn hiển thị (Hoạt động chuẩn mọi ngôn ngữ)
+    private val specialAffixIdLabels = mapOf(
+        "6100003" to "💰 Quái Ma Pháp Kho Báu",
+        "296021" to "🎁 3 Rương Bí Ẩn",
+        "6100007" to "🌀 Cổng Rift Hiếm",
+        "6100010" to "👾 +3 Quái Hiếm Ban Phước",
+        "6100001" to "👾 +1 Quái Hiếm Ban Phước",
+        "6100011" to "🍬 +5 Bầy Quái Disciple",
+        "215500" to "💎 +50% Đồ Quý"
     )
 
     private val currentMapSpecials = mutableSetOf<String>()
+
+    // Bộ đệm ghi lại các dòng phụ tố đặc biệt ra file TLI_Special_Affixes_Log.txt (chống trùng lặp)
+    private var lastSeenDescription = ""
+    private val recordedAffixIds = mutableSetOf<String>()
+    private val descriptionExtractRegex = Regex("""\+Description\s*\[([^\]]+)\]""")
+    private val ignoreCombatAffixRegex = Regex(
+        """(?:Max Life|Physical Damage|Elemental Damage|Cold Damage|Fire Damage|Lightning Damage|Critical Strike|Armor|Evasion|Slow|Numbed|Paralyzed|Cursed|Blessing|In Netherrealm stages|affix_class|map_modifier|synchronized with the stage|Void Sea|Tartarus|Operating Theater|Trial:|Plane Anchor|tarot cards|Vorax|Overrealm|Mistville|TOWER|Dream Lotus|Clockwork Ballet|Creation Engines|Dark Surge|Snow Monster|Traveler|Plane Watcher|Compass|Ember|Memory Scrap|HP tối đa|Kháng|Sát thương|Lời Nguyền|Trong Ải Dị Giới)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    init {
+        loadRecordedAffixIds()
+    }
 
     private fun formatDuration(totalSec: Long): String {
         val mins = totalSec / 60
@@ -191,6 +204,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
     }
         private fun completeCurrentMapIfNeeded(): Boolean {
         currentMapSpecials.clear()
+        lastSeenDescription = ""
         // Chỉ chốt sổ và lưu file TXT khi đã thực sự ở trong map và có dữ liệu
         if (isInCombatMap && hasCurrentData()) {
             exportMapToTxt()
@@ -324,16 +338,44 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
                 }
             }
 
-            // Quét phụ tố đặc biệt & Rương kho báu trong map
-            if (isInCombatMap && mapSpecialEventRegex.containsMatchIn(line) &&
-                !line.contains("synchronized with the stage level", ignoreCase = true)
-            ) {
-                for ((kw, label) in specialKeywordLabels) {
-                    if (line.contains(kw, ignoreCase = true) && currentMapSpecials.add(label)) {
+                        // Quét phụ tố đặc biệt bằng Mã ID (chuẩn xác cho mọi ngôn ngữ) & lưu mẫu ra file TXT
+            if (isInCombatMap) {
+                if (mapChestObjectRegex.containsMatchIn(line)) {
+                    if (currentMapSpecials.add("🎁 Rương Kho Báu")) {
                         changed = true
                     }
                 }
+
+                // Lưu tạm dòng mô tả để ghép cặp với +Id ở dòng kế tiếp
+                val descMatch = descriptionExtractRegex.find(line)
+                if (descMatch != null) {
+                    lastSeenDescription = descMatch.groupValues[1]
+                }
+
+                val affixMatch = mapAffixIdRegex.find(line)
+                if (affixMatch != null) {
+                    val affixId = affixMatch.groupValues[1]
+                    val label = specialAffixIdLabels[affixId]
+
+                    if (label != null) {
+                        if (currentMapSpecials.add(label)) {
+                            changed = true
+                        }
+                        // Ghi lại cả các ID đã nhận diện (1 lần duy nhất) để tiện đối chiếu
+                        if (recordedAffixIds.add(affixId)) {
+                            saveSpecialAffixToFile(affixId, lastSeenDescription, "ĐÃ CÓ -> $label")
+                        }
+                    } else if (lastSeenDescription.isNotEmpty() &&
+                        !ignoreCombatAffixRegex.containsMatchIn(lastSeenDescription) &&
+                        recordedAffixIds.add(affixId)
+                    ) {
+                        // Ghi lại các ID buff map mới lạ (đã loại bỏ stat chiến đấu & sự kiện lối chơi)
+                        saveSpecialAffixToFile(affixId, lastSeenDescription, "MỚI")
+                    }
+                    lastSeenDescription = ""
+                }
             }
+
                         // Khi game đồng bộ lại toàn bộ túi đồ lúc đăng nhập -> Chỉ cập nhật mốc slotState, không tính là nhặt/chi
             if (line.contains("ItemChange@ Reset PageId=")) {
                 isReconnecting = false
@@ -479,6 +521,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
         rawFeDropped = 0
         lootedItems.clear()
         currentMapSpecials.clear()
+        lastSeenDescription = ""
     }
 
     fun exportMapToTxt() {
@@ -522,6 +565,27 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
             outFile.appendText(sb.toString(), Charsets.UTF_8)
         } catch (_: Exception) {}
         onStatsUpdated(getOverlayDisplayText())
+    }
+
+        private fun loadRecordedAffixIds() {
+        try {
+            val downloadDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val outFile = File(downloadDir, "TLI_Special_Affixes_Log.txt")
+            if (!outFile.exists()) return
+            val idExtract = Regex("""^\s*"(\d+)"\s*to""")
+            outFile.forEachLine(Charsets.UTF_8) { line ->
+                idExtract.find(line)?.groupValues?.getOrNull(1)?.let { recordedAffixIds.add(it) }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun saveSpecialAffixToFile(affixId: String, description: String, status: String) {
+        try {
+            val downloadDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val outFile = File(downloadDir, "TLI_Special_Affixes_Log.txt")
+            val descText = description.ifEmpty { "(Không có mô tả text)" }
+            outFile.appendText("\"$affixId\" to \"$descText\", // [$status]\n", Charsets.UTF_8)
+        } catch (_: Exception) {}
     }
 
     private fun fmt(value: Double): String = String.format(Locale.US, "%.2f", value)
