@@ -104,7 +104,7 @@ class MapTrackerAndExporter(private val onStatsUpdated: (String) -> Unit) {
 
     // Bắt các phụ tố đặc biệt của map và âm thanh rương S16
     private val mapSpecialEventRegex = Regex(
-        """(?:\+Description\s*\[|EMapTreasureChest|UI_S16_(?:Red|Color|Medium)_Chest)[^\r\n]*""",
+        """(?:\+Description\s*\[|EMapTreasureChest)[^\r\n]*""",
         RegexOption.IGNORE_CASE
     )
     private val specialKeywordLabels = listOf(
