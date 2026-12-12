@@ -12,7 +12,6 @@ class LogReaderService : ILogReaderService.Stub() {
     }
 
     override fun readNewLogLines(filePath: String, lastOffset: Long): Array<String> {
-        override fun readNewLogLines(filePath: String, lastOffset: Long): Array<String> {
         return try {
             val file = File(filePath)
             if (!file.exists() || !file.canRead()) return arrayOf("", "0")
